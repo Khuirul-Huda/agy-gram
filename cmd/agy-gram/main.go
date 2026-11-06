@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -11,9 +13,23 @@ import (
 	"github.com/Khuirul-Huda/agy-gram/internal/agent"
 	"github.com/Khuirul-Huda/agy-gram/internal/bot"
 	"github.com/Khuirul-Huda/agy-gram/internal/config"
+	"github.com/Khuirul-Huda/agy-gram/internal/domain"
 	"github.com/Khuirul-Huda/agy-gram/internal/storage"
 	"github.com/Khuirul-Huda/agy-gram/internal/system"
 )
+
+const (
+	botRetryInterval = 5 * time.Second
+	minValidYear     = 2025
+	gracefulDrainMax = 8 * time.Second
+)
+
+type botDependencies struct {
+	cfg     *config.Config
+	handler *bot.Handler
+	session domain.SessionManager
+	store   *storage.BoltStore
+}
 
 func main() {
 	setupLogger()
@@ -41,37 +57,28 @@ func main() {
 	monitor := system.NewMonitor(runner)
 	handler := bot.NewHandler(runner, session, monitor, store)
 
-	telegramBot, err := bot.NewBot(cfg, handler, session, store)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	deps := botDependencies{
+		cfg:     cfg,
+		handler: handler,
+		session: session,
+		store:   store,
+	}
+
+	telegramBot, err := initBotWithRetry(ctx, deps)
 	if err != nil {
-		slog.Error("Failed to initialize Telegram bot", "error", err)
+		if errors.Is(err, context.Canceled) {
+			slog.Info("Startup canceled by user signal.")
+			return
+		}
+		slog.Error("Failed to initialize Telegram bot after retries", "error", err)
 		os.Exit(1)
 	}
 
-	// Handle graceful shutdown signals (SIGINT, SIGTERM)
-	shutdownChan := make(chan os.Signal, 1)
-	signal.Notify(shutdownChan, os.Interrupt, syscall.SIGTERM)
-
-	go func() {
-		sig := <-shutdownChan
-		slog.Info("Shutdown signal received", "signal", sig.String())
-
-		// If agent is actively processing a turn, allow up to 8s for it to finish and deliver gracefully
-		if runner.IsRunning() {
-			slog.Info("Agent is actively executing. Waiting up to 8s for turn to complete gracefully...")
-			deadline := time.Now().Add(8 * time.Second)
-			for runner.IsRunning() && time.Now().Before(deadline) {
-				time.Sleep(200 * time.Millisecond)
-			}
-			if runner.IsRunning() {
-				slog.Warn("Turn did not finish within graceful drain timeout. Terminating process group...")
-				runner.CancelCurrent()
-			} else {
-				slog.Info("Active turn completed cleanly before shutdown.")
-			}
-		}
-
-		telegramBot.Stop()
-	}()
+	// Handle graceful shutdown in background
+	go handleGracefulShutdown(ctx, runner, telegramBot)
 
 	slog.Info("AGY-Gram is ready and listening for Telegram updates",
 		"working_dir", cfg.AgyWorkingDir,
@@ -83,6 +90,68 @@ func main() {
 	telegramBot.Start()
 
 	slog.Info("AGY-Gram service exited cleanly.")
+}
+
+func initBotWithRetry(ctx context.Context, deps botDependencies) (*bot.Bot, error) {
+	attempt := 0
+	for {
+		attempt++
+		telegramBot, err := bot.NewBot(deps.cfg, deps.handler, deps.session, deps.store)
+		if err == nil {
+			if attempt > 1 {
+				slog.Info("Successfully connected to Telegram Bot API after retries", "attempts", attempt)
+			}
+			return telegramBot, nil
+		}
+
+		logBotInitFailure(attempt, err)
+
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(botRetryInterval):
+		}
+	}
+}
+
+func logBotInitFailure(attempt int, err error) {
+	currentYear := time.Now().Year()
+	if currentYear < minValidYear {
+		slog.Warn("Failed to initialize Telegram bot: system clock not synchronized (TLS cert invalid before NTP sync), retrying...",
+			"attempt", attempt,
+			"system_year", currentYear,
+			"retry_in", botRetryInterval.String(),
+			"error", err,
+		)
+		return
+	}
+
+	slog.Warn("Failed to initialize Telegram bot, retrying in "+botRetryInterval.String()+"...",
+		"attempt", attempt,
+		"error", err,
+	)
+}
+
+func handleGracefulShutdown(ctx context.Context, runner *agent.Runner, telegramBot *bot.Bot) {
+	<-ctx.Done()
+	slog.Info("Shutdown signal received")
+
+	// If agent is actively processing a turn, allow up to gracefulDrainMax for it to finish
+	if runner.IsRunning() {
+		slog.Info("Agent is actively executing. Waiting up to 8s for turn to complete gracefully...")
+		deadline := time.Now().Add(gracefulDrainMax)
+		for runner.IsRunning() && time.Now().Before(deadline) {
+			time.Sleep(200 * time.Millisecond)
+		}
+		if runner.IsRunning() {
+			slog.Warn("Turn did not finish within graceful drain timeout. Terminating process group...")
+			runner.CancelCurrent()
+		} else {
+			slog.Info("Active turn completed cleanly before shutdown.")
+		}
+	}
+
+	telegramBot.Stop()
 }
 
 func setupLogger() {
