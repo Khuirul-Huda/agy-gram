@@ -22,6 +22,8 @@ type Config struct {
 	AgyDefaultMode   string
 	AgyDefaultModel  string
 	VerboseThinking  bool
+	CopilotBinPath    string
+	CopilotWorkingDir string
 }
 
 // Load loads configuration from environment variables and optional .env file.
@@ -65,6 +67,9 @@ func Load() (*Config, error) {
 		telegramProxy = strings.TrimSpace(os.Getenv("HTTPS_PROXY"))
 	}
 
+	copilotBinPath := getEnvOrDefault("COPILOT_BIN_PATH", "copilot")
+	copilotWorkingDir := getEnvOrDefault("COPILOT_WORKING_DIR", agyWorkingDir)
+
 	return &Config{
 		TelegramBotToken: token,
 		TelegramProxy:    telegramProxy,
@@ -75,6 +80,8 @@ func Load() (*Config, error) {
 		AgyDefaultMode:   defaultMode,
 		AgyDefaultModel:  defaultModel,
 		VerboseThinking:  verboseThinking,
+		CopilotBinPath:    copilotBinPath,
+		CopilotWorkingDir: copilotWorkingDir,
 	}, nil
 }
 

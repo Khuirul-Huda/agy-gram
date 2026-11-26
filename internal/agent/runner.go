@@ -27,6 +27,10 @@ type Runner struct {
 	mu         sync.Mutex
 	currentCmd *exec.Cmd
 	cancelFn   context.CancelFunc
+
+	modelsMu       sync.RWMutex
+	cachedModels   []domain.ModelInfo
+	modelsExpireAt time.Time
 }
 
 // NewRunner creates a new Runner instance.

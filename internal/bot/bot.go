@@ -74,6 +74,7 @@ func (b *Bot) registerBotCommands() {
 		{Text: "start", Description: "Mulai dan info bot"},
 		{Text: "help", Description: "Panduan lengkap penggunaan"},
 		{Text: "new", Description: "Mulai sesi percakapan baru"},
+		{Text: "agent", Description: "Ganti backend agent (agy / copilot)"},
 		{Text: "model", Description: "Pilih model AI (Gemini, Claude, GPT)"},
 		{Text: "effort", Description: "Atur tingkat reasoning effort"},
 		{Text: "mode", Description: "Atur mode (auto, plan, accept-edits)"},
@@ -156,6 +157,7 @@ func (b *Bot) registerRoutes() {
 	b.teleBot.Handle("/menu", b.handler.HandleMenu)
 	b.teleBot.Handle("/help", b.handler.HandleHelp)
 	b.teleBot.Handle("/new", b.handler.HandleNew)
+	b.teleBot.Handle("/agent", b.handler.HandleAgent)
 	b.teleBot.Handle("/status", b.handler.HandleStatus)
 	b.teleBot.Handle("/usage", b.handler.HandleUsage)
 	b.teleBot.Handle("/mode", b.handler.HandleMode)
@@ -177,6 +179,7 @@ func (b *Bot) registerRoutes() {
 	b.teleBot.Handle(&tele.Btn{Unique: "model_menu"}, b.handler.HandleModelMenuCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "model_set"}, b.handler.HandleSetModelCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "model_reset"}, b.handler.HandleResetModelCallback)
+	b.teleBot.Handle(&tele.Btn{Unique: "model_refresh"}, b.handler.HandleRefreshModelCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "effort_menu"}, b.handler.HandleEffortMenuCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "effort_set"}, b.handler.HandleSetEffortCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "mode_menu"}, func(c tele.Context) error {
@@ -211,6 +214,7 @@ func (b *Bot) registerRoutes() {
 	b.teleBot.Handle(&tele.Btn{Unique: "git_commit"}, b.handler.HandleGitCommitCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "git_undo"}, b.handler.HandleGitUndoCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "voice_tts"}, b.handler.HandleVoiceTTSCallback)
+	b.teleBot.Handle(&tele.Btn{Unique: "agent_set"}, b.handler.HandleSetAgentCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "voice_loading"}, func(c tele.Context) error {
 		session := b.handler.getSession(c)
 		toast := "⏳ Audio sedang diproses, mohon tunggu sebentar..."

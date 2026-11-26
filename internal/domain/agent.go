@@ -88,12 +88,26 @@ type QuotaInfo struct {
 	Groups      []UsageGroup `json:"groups"`
 }
 
+// ModelInfo represents an AI model option available in the backend.
+type ModelInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 // AgentRunner executes Antigravity CLI commands.
 type AgentRunner interface {
 	Execute(ctx context.Context, opts PromptOptions) (string, error)
 	GetUsage(ctx context.Context) (*QuotaInfo, error)
+	GetAvailableModels(ctx context.Context) ([]ModelInfo, error)
+	RefreshAvailableModels(ctx context.Context) ([]ModelInfo, error)
 	CancelCurrent() bool
 	IsRunning() bool
+}
+
+// BackendSwitcher allows switching between agent backend implementations at runtime.
+type BackendSwitcher interface {
+	SetBackend(name string) error
+	GetBackend() string
 }
 
 // SessionManager manages conversation state, workspaces, and active agent configuration.

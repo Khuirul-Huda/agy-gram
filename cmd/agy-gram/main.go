@@ -52,9 +52,11 @@ func main() {
 	defer store.Close()
 
 	// Initialize core components following Clean Architecture
-	runner := agent.NewRunner(cfg.AgyBinPath, cfg.AgyWorkingDir, cfg.AgyTimeout)
+	agyRunner := agent.NewRunner(cfg.AgyBinPath, cfg.AgyWorkingDir, cfg.AgyTimeout)
+	copilotRunner := agent.NewCopilotRunner(cfg.CopilotBinPath, cfg.CopilotWorkingDir, cfg.AgyTimeout)
+	runner := agent.NewMultiRunner(agyRunner, copilotRunner)
 	session := agent.NewSession(cfg.AgyDefaultMode, cfg.AgyDefaultModel, cfg.VerboseThinking, store)
-	monitor := system.NewMonitor(runner)
+	monitor := system.NewMonitor(agyRunner)
 	handler := bot.NewHandler(runner, session, monitor, store)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -132,7 +134,7 @@ func logBotInitFailure(attempt int, err error) {
 	)
 }
 
-func handleGracefulShutdown(ctx context.Context, runner *agent.Runner, telegramBot *bot.Bot) {
+func handleGracefulShutdown(ctx context.Context, runner domain.AgentRunner, telegramBot *bot.Bot) {
 	<-ctx.Done()
 	slog.Info("Shutdown signal received")
 

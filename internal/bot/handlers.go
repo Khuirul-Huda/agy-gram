@@ -665,23 +665,6 @@ Pilih mode di bawah:
 	return text, menu
 }
 
-// HandleModel displays interactive inline buttons or updates the agent model.
-func (h *Handler) HandleModel(c tele.Context) error {
-	args := strings.TrimSpace(c.Message().Payload)
-	if args == "" {
-		text, menu := h.buildModelMenu()
-		return c.Send(text, menu, tele.ModeHTML)
-	}
-
-	if args == "reset" || args == "default" {
-		h.session.SetModel("")
-		return c.Send("✅ Model override direset ke konfigurasi default CLI.")
-	}
-
-	h.session.SetModel(args)
-	return c.Send(fmt.Sprintf("✅ Model override disetel ke: <b>%s</b>", html.EscapeString(args)), tele.ModeHTML)
-}
-
 // HandleEffort displays interactive inline buttons or updates the reasoning effort.
 func (h *Handler) HandleEffort(c tele.Context) error {
 	args := strings.ToLower(strings.TrimSpace(c.Message().Payload))
@@ -702,31 +685,6 @@ func (h *Handler) HandleEffort(c tele.Context) error {
 
 	h.session.SetEffort(args)
 	return c.Send(fmt.Sprintf("✅ Reasoning effort disetel ke: <b>%s</b>", html.EscapeString(args)), tele.ModeHTML)
-}
-
-// HandleSetModelCallback processes model selection inline button clicks.
-func (h *Handler) HandleSetModelCallback(c tele.Context) error {
-	_ = c.Respond()
-	if cb := c.Callback(); cb != nil && cb.Data != "" {
-		h.session.SetModel(cb.Data)
-	}
-	text, menu := h.buildModelMenu()
-	return safeEdit(c, text, menu, tele.ModeHTML)
-}
-
-// HandleResetModelCallback resets model override back to CLI default.
-func (h *Handler) HandleResetModelCallback(c tele.Context) error {
-	_ = c.Respond()
-	h.session.SetModel("")
-	text, menu := h.buildModelMenu()
-	return safeEdit(c, text, menu, tele.ModeHTML)
-}
-
-// HandleModelMenuCallback navigates back to the model selection menu.
-func (h *Handler) HandleModelMenuCallback(c tele.Context) error {
-	_ = c.Respond()
-	text, menu := h.buildModelMenu()
-	return safeEdit(c, text, menu, tele.ModeHTML)
 }
 
 // HandleEffortMenuCallback opens the reasoning effort selection menu.
@@ -798,73 +756,6 @@ Silakan pilih bahasa antarmuka bot / Please select the bot interface language:`
 	btnBack := menu.Data("⬅️ Kembali ke Menu Utama", "main_menu")
 
 	menu.Inline(menu.Row(btnID, btnEN), menu.Row(btnBack))
-	return text, menu
-}
-
-func (h *Handler) buildModelMenu() (string, *tele.ReplyMarkup) {
-	currentModel := h.session.GetModel()
-	if currentModel == "" {
-		currentModel = "default (CLI config)"
-	}
-	currentEffort := h.session.GetEffort()
-	if currentEffort == "" {
-		currentEffort = "default"
-	}
-
-	text := fmt.Sprintf(`🤖 <b>Pengaturan Model & Reasoning Effort</b>
-
-• <b>Model Aktif:</b> <code>%s</code>
-• <b>Reasoning Effort:</b> <code>%s</code>
-
-Pilih model di bawah atau ubah reasoning effort:`,
-		html.EscapeString(currentModel),
-		html.EscapeString(currentEffort),
-	)
-
-	menu := &tele.ReplyMarkup{}
-
-	type modelOption struct {
-		ID   string
-		Name string
-	}
-	models := []modelOption{
-		{"gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"},
-		{"gemini-3.8-flash-medium", "Gemini 3.8 Flash (Med)"},
-		{"gemini-3.8-flash-low", "Gemini 3.8 Flash (Low)"},
-		{"claude-sonnet-4-6", "Claude Sonnet 4.6"},
-		{"claude-opus-4-6-thinking", "Claude Opus 4.6"},
-		{"gpt-oss-120b-medium", "GPT-OSS 120B"},
-	}
-
-	var rows []tele.Row
-	for i := 0; i < len(models); i += 2 {
-		var rowBtns []tele.Btn
-		m1 := models[i]
-		label1 := m1.Name
-		if h.session.GetModel() == m1.ID {
-			label1 = "✅ " + label1
-		}
-		btn1 := menu.Data(label1, "model_set", m1.ID)
-		rowBtns = append(rowBtns, btn1)
-
-		if i+1 < len(models) {
-			m2 := models[i+1]
-			label2 := m2.Name
-			if h.session.GetModel() == m2.ID {
-				label2 = "✅ " + label2
-			}
-			btn2 := menu.Data(label2, "model_set", m2.ID)
-			rowBtns = append(rowBtns, btn2)
-		}
-		rows = append(rows, menu.Row(rowBtns...))
-	}
-
-	btnEffort := menu.Data(fmt.Sprintf("🎯 Atur Effort (%s)", currentEffort), "effort_menu")
-	btnReset := menu.Data("🔄 Reset Default CLI", "model_reset")
-	btnBack := menu.Data("⬅️ Kembali ke Menu Utama", "main_menu")
-	rows = append(rows, menu.Row(btnEffort, btnReset), menu.Row(btnBack))
-
-	menu.Inline(rows...)
 	return text, menu
 }
 
