@@ -151,8 +151,11 @@ func (r *Runner) Execute(ctx context.Context, opts domain.PromptOptions) (string
 	}
 	cmd.Env = cleanEnv
 
-	// Put process into its own process group to ensure clean termination of children
+	// Put process into its own process group to ensure clean termination of children,
+	// and on timeout or cancel kill the whole group, not only agy itself.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return killGroup(cmd) }
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Stdin = strings.NewReader("")
 
 	stdoutPipe, err := cmd.StdoutPipe()
@@ -396,10 +399,15 @@ func (r *Runner) checkCommand(cmdStr string, opts domain.PromptOptions) *domain.
 
 // killProcessGroup stops agy and every child it started, such as the shell running a command.
 func (r *Runner) killProcessGroup(cmd *exec.Cmd) {
+	_ = killGroup(cmd)
+}
+
+// killGroup sends SIGKILL to the process group led by cmd.
+func killGroup(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {
-		return
+		return nil
 	}
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 }
 
 // parseDeniedActions accepts the denied_actions field in either of the shapes it may
@@ -441,10 +449,10 @@ func (r *Runner) buildArgs(opts domain.PromptOptions) []string {
 		args = append(args, "--dangerously-skip-permissions")
 	}
 
+	// Resume only by the stored conversation id. "-c" would pick the newest
+	// conversation in the folder, which can belong to another topic.
 	if opts.ConversationID != "" {
 		args = append(args, "--conversation", opts.ConversationID)
-	} else if opts.ContinueSession {
-		args = append(args, "-c")
 	}
 	if opts.Mode != "" {
 		args = append(args, "--mode", opts.Mode)
@@ -612,10 +620,11 @@ func pollNewThinking(convID string, seenSteps map[int]bool, mu *sync.Mutex) []st
 
 func truncateSnippet(s string, maxLen int) string {
 	s = strings.TrimSpace(s)
-	if len(s) <= maxLen {
+	runes := []rune(s)
+	if len(runes) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "\n...(dipotong karena panjang)"
+	return string(runes[:maxLen]) + "\n...(dipotong karena panjang)"
 }
 
 // fetchToolCallDetails retrieves tool parameters from the conversation logs.

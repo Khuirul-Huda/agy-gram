@@ -86,9 +86,7 @@ func (t *liveTracker) RecordThinking(thinking string) {
 	}
 
 	// Preserve fulltext thinking up to Telegram's maximum safe character limit
-	if len(cleanThinking) > maxTelegramThinkingLen {
-		cleanThinking = cleanThinking[:maxTelegramThinkingLen] + "\n...(dipotong karena batas pesan Telegram)..."
-	}
+	cleanThinking = truncateRunes(cleanThinking, maxTelegramThinkingLen, "\n...(dipotong karena batas pesan Telegram)...")
 
 	t.lastThinking = cleanThinking
 	t.maybeRenderLocked()

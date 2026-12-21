@@ -3,6 +3,7 @@ package bot
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestSplitMessage_ShortMessage(t *testing.T) {
@@ -210,3 +211,16 @@ func TestMarkdownToTelegramHTML_WithTable(t *testing.T) {
 	}
 }
 
+
+func TestSplitMessageKeepsUTF8Valid(t *testing.T) {
+	text := strings.Repeat("Halo dunia 👋🏽 ini teks panjang tanpa baris baru ", 400)
+	chunks := SplitMessage(text)
+	if len(chunks) < 2 {
+		t.Fatalf("expected several chunks, got %d", len(chunks))
+	}
+	for i, c := range chunks {
+		if !utf8.ValidString(c) {
+			t.Errorf("chunk %d is not valid UTF-8", i)
+		}
+	}
+}

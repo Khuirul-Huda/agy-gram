@@ -56,6 +56,8 @@ func (r *CopilotRunner) Execute(ctx context.Context, opts domain.PromptOptions) 
 	cmd.Dir = r.resolveWorkingDir(opts.Workspace)
 	cmd.Env = filterProxyEnv()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return killGroup(cmd) }
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Stdin = strings.NewReader("")
 
 	var stdoutBuf, stderrBuf bytes.Buffer
