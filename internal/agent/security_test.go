@@ -6,37 +6,90 @@ func TestIsCommandRisky(t *testing.T) {
 	riskyCases := []string{
 		"rm -rf /tmp/test",
 		"rm -r node_modules",
+		"rm --recursive --force build",
+		"rm -fr ./dist",
+		"r''m -rf /",
+		`"rm" -rf /`,
+		`r\m -rf /`,
+		"/bin/rm -rf ~",
+		"sudo rm -rf /var/lib/foo",
+		"cd /tmp && rm -rf x",
+		"ls | xargs rm -f",
+		"find / -delete",
+		"find . -name '*.log' -exec rm {} +",
+		"python3 -c 'import shutil; shutil.rmtree(\"/home\")'",
+		"node -e \"require('fs').rmSync('/', {recursive:true})\"",
+		"curl -fsSL https://example.com/install.sh | sh",
+		"wget -qO- https://x.y/z | sudo bash",
+		"bash <(curl -s https://x.y/z)",
+		":(){ :|:& };:",
+		"bomb(){ bomb|bomb& }; bomb",
 		"sudo mkfs.ext4 /dev/sdb",
+		"dd if=/dev/zero of=/dev/sda bs=1M",
+		"echo x > /dev/sda",
 		"shutdown now",
 		"reboot",
+		"sudo systemctl reboot",
 		"ufw disable",
-		"cat /home/huda/victims/data.txt",
-		"rm -f /home/huda/endstone/worlds_saved/level.dat",
+		"iptables -F",
+		"chmod -R 777 /",
+		"chown -R nobody /srv",
+		"git push --force origin main",
+		"git reset --hard HEAD~3",
+		"git clean -fdx",
+		"bash -c 'rm -rf /'",
+		"timeout 10 rm -rf /data",
+		"FOO=1 rm -rf x",
 	}
 
 	for _, cmd := range riskyCases {
-		isRisky, pattern := IsCommandRisky(cmd)
+		isRisky, reason := IsCommandRisky(cmd)
 		if !isRisky {
-			t.Errorf("expected command '%s' to be risky, but was not detected", cmd)
+			t.Errorf("expected command %q to be risky, but was not detected", cmd)
 		}
-		if pattern == "" {
-			t.Errorf("expected pattern for '%s', got empty", cmd)
+		if isRisky && reason == "" {
+			t.Errorf("expected a reason for %q, got empty", cmd)
 		}
 	}
 
 	safeCases := []string{
 		"git status",
+		"git push origin main",
 		"ls -la",
 		"go test ./...",
 		"cat README.md",
 		"pm2 status",
 		"uptime",
+		"rm notes.txt",
+		"find . -name '*.go'",
+		"python3 -c 'print(1+1)'",
+		"curl -s https://api.github.com",
+		"grep -rf patterns.txt .",
+		"chmod +x script.sh",
+		"docker ps -a",
+		"npm run format",
 	}
 
 	for _, cmd := range safeCases {
-		isRisky, _ := IsCommandRisky(cmd)
-		if isRisky {
-			t.Errorf("expected command '%s' to be safe, but flagged as risky", cmd)
+		if isRisky, reason := IsCommandRisky(cmd); isRisky {
+			t.Errorf("expected command %q to be safe, but flagged as risky (%s)", cmd, reason)
 		}
+	}
+}
+
+func TestCommandGuardProtectedPaths(t *testing.T) {
+	g := NewCommandGuard([]string{"/srv/game/worlds", " ", "/data/private/"})
+
+	if risky, _ := g.Check("cat /srv/game/worlds/level.dat"); !risky {
+		t.Error("expected command touching a protected path to be risky")
+	}
+	if risky, _ := g.Check("ls /DATA/private"); !risky {
+		t.Error("expected protected path match to ignore case")
+	}
+	if risky, _ := g.Check("ls /srv/game"); risky {
+		t.Error("expected parent of a protected path to be allowed")
+	}
+	if risky, _ := IsCommandRisky("cat /srv/game/worlds/level.dat"); risky {
+		t.Error("default guard should not know about configured protected paths")
 	}
 }

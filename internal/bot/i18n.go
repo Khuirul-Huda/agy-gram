@@ -3,6 +3,7 @@ package bot
 import (
 	"fmt"
 	"html"
+	"strings"
 	"time"
 )
 
@@ -154,4 +155,26 @@ func msgNewSession(lang string) string {
 		return "🔄 <b>Conversation session has been reset.</b> Your next message will start a fresh session."
 	}
 	return "🔄 <b>Sesi percakapan telah direset.</b> Pesan berikutnya akan memulai sesi baru tanpa konteks lama."
+}
+
+func msgCommandBlocked(lang, cmd, reason string) string {
+	if lang == "en" {
+		return fmt.Sprintf("🛡️ <b>Turn stopped: risky command blocked</b>\nThe agent started a command that matches a risky pattern (%s), so the whole turn was stopped.\n<pre><code class=\"language-bash\">%s</code></pre>\nIf you really want this, run it yourself, or ask the agent for a safer way.",
+			html.EscapeString(reason), html.EscapeString(cmd))
+	}
+	return fmt.Sprintf("🛡️ <b>Giliran dihentikan: perintah berisiko diblokir</b>\nAgent menjalankan perintah yang cocok dengan pola berisiko (%s), jadi seluruh giliran dihentikan.\n<pre><code class=\"language-bash\">%s</code></pre>\nKalau memang perlu, jalankan sendiri, atau minta agent mencari cara yang lebih aman.",
+		html.EscapeString(reason), html.EscapeString(cmd))
+}
+
+func msgDeniedActions(lang string, actions []string) string {
+	var sb strings.Builder
+	if lang == "en" {
+		sb.WriteString("⚠️ **agy skipped these actions because they need your approval:**")
+	} else {
+		sb.WriteString("⚠️ **agy melewati aksi ini karena butuh persetujuanmu:**")
+	}
+	for _, a := range actions {
+		sb.WriteString("\n- `" + strings.ReplaceAll(a, "`", "'") + "`")
+	}
+	return sb.String()
 }

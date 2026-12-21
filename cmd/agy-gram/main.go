@@ -52,7 +52,14 @@ func main() {
 	defer store.Close()
 
 	// Initialize core components following Clean Architecture
-	agyRunner := agent.NewRunner(cfg.AgyBinPath, cfg.AgyWorkingDir, cfg.AgyTimeout)
+	guard := agent.NewCommandGuard(nil)
+	if cfg.AgySkipPermissions {
+		slog.Warn("AGY_SKIP_PERMISSIONS is on: agy will run every tool without asking. Only the command guard stands in the way.")
+	}
+	agyRunner := agent.NewRunner(cfg.AgyBinPath, cfg.AgyWorkingDir, cfg.AgyTimeout,
+		agent.WithSkipPermissions(cfg.AgySkipPermissions),
+		agent.WithCommandGuard(guard, cfg.BlockRiskyCommands),
+	)
 	copilotRunner := agent.NewCopilotRunner(cfg.CopilotBinPath, cfg.CopilotWorkingDir, cfg.AgyTimeout)
 	runner := agent.NewMultiRunner(agyRunner, copilotRunner)
 	session := agent.NewSession(cfg.AgyDefaultMode, cfg.AgyDefaultModel, cfg.VerboseThinking, store)

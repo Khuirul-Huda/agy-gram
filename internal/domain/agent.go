@@ -9,10 +9,10 @@ import (
 type ToolKind string
 
 const (
-	ToolKindCommand ToolKind = "command"
-	ToolKindRead    ToolKind = "read"
-	ToolKindEdit    ToolKind = "edit"
-	ToolKindWrite   ToolKind = "write"
+	ToolKindCommand  ToolKind = "command"
+	ToolKindRead     ToolKind = "read"
+	ToolKindEdit     ToolKind = "edit"
+	ToolKindWrite    ToolKind = "write"
 	ToolKindQuestion ToolKind = "question"
 )
 
@@ -42,6 +42,16 @@ type PromptOptions struct {
 	OnTextDelta     func(delta string)
 	OnConversation  func(conversationID string)
 	OnQuestion      func(question string, options []string, isMulti bool)
+	// OnDeniedActions receives the actions agy refused to take without approval
+	// (reported by headless runs when --dangerously-skip-permissions is off).
+	OnDeniedActions func(actions []string)
+	// OnRiskyCommand is called when the command guard flags a command but is set to warn only.
+	OnRiskyCommand func(cmd, reason string)
+}
+
+// CommandChecker decides whether a shell command is too risky to let run.
+type CommandChecker interface {
+	Check(cmd string) (risky bool, reason string)
 }
 
 // SystemStatus represents host hardware and resource utilization metrics.
@@ -56,13 +66,13 @@ type SystemStatus struct {
 
 // SessionRecord represents a saved session in history.
 type SessionRecord struct {
-	ConversationID  string
-	Title           string
-	Workspace       string
-	Mode            string
-	Model           string
-	Effort          string
-	UpdatedAt       time.Time
+	ConversationID string
+	Title          string
+	Workspace      string
+	Mode           string
+	Model          string
+	Effort         string
+	UpdatedAt      time.Time
 }
 
 // UsageBucket represents an individual quota limit window (e.g. 5-hour or weekly).

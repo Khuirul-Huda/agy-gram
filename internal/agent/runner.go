@@ -31,24 +31,52 @@ type Runner struct {
 	modelsMu       sync.RWMutex
 	cachedModels   []domain.ModelInfo
 	modelsExpireAt time.Time
+
+	skipPermissions bool
+	guard           domain.CommandChecker
+	blockRisky      bool
+}
+
+// RunnerOption configures optional Runner behaviour.
+type RunnerOption func(*Runner)
+
+// WithSkipPermissions passes --dangerously-skip-permissions to agy. Off by default:
+// without it, headless agy approves safe actions itself and refuses the rest.
+func WithSkipPermissions(skip bool) RunnerOption {
+	return func(r *Runner) { r.skipPermissions = skip }
+}
+
+// WithCommandGuard checks every command agy starts. When block is true a risky
+// command stops the whole turn; otherwise PromptOptions.OnRiskyCommand is called.
+func WithCommandGuard(guard domain.CommandChecker, block bool) RunnerOption {
+	return func(r *Runner) {
+		r.guard = guard
+		r.blockRisky = block
+	}
 }
 
 // NewRunner creates a new Runner instance.
-func NewRunner(binPath, workingDir string, timeout time.Duration) *Runner {
-	return &Runner{
+func NewRunner(binPath, workingDir string, timeout time.Duration, options ...RunnerOption) *Runner {
+	r := &Runner{
 		binPath:    binPath,
 		workingDir: workingDir,
 		timeout:    timeout,
+		guard:      defaultGuard,
+		blockRisky: true,
 	}
+	for _, opt := range options {
+		opt(r)
+	}
+	return r
 }
 
 // Stream JSON structures emitted by agy CLI with --output-format stream-json
 type streamEvent struct {
-	Event          string          `json:"event"`
-	ConversationID string          `json:"conversation_id"`
-	Init           *streamInit     `json:"init,omitempty"`
-	StepUpdate     *streamStep     `json:"step_update,omitempty"`
-	Result         *streamResult   `json:"result,omitempty"`
+	Event          string        `json:"event"`
+	ConversationID string        `json:"conversation_id"`
+	Init           *streamInit   `json:"init,omitempty"`
+	StepUpdate     *streamStep   `json:"step_update,omitempty"`
+	Result         *streamResult `json:"result,omitempty"`
 }
 
 type streamInit struct {
@@ -72,9 +100,11 @@ type streamToolInfo struct {
 }
 
 type streamResult struct {
-	ConversationID string `json:"conversation_id"`
-	Status         string `json:"status"`
-	Response       string `json:"response"`
+	ConversationID string          `json:"conversation_id"`
+	Status         string          `json:"status"`
+	Response       string          `json:"response"`
+	FinishedReason string          `json:"finished_reason,omitempty"`
+	DeniedActions  json.RawMessage `json:"denied_actions,omitempty"`
 }
 
 // Execute runs the agy prompt command with real-time stream parsing.
@@ -152,6 +182,8 @@ func (r *Runner) Execute(ctx context.Context, opts domain.PromptOptions) (string
 		seenToolSteps     = make(map[int]bool)
 		seenThinkingSteps = make(map[int]bool)
 		thinkingMu        sync.Mutex
+		blocked           *domain.BlockedCommandError
+		deniedActions     []string
 	)
 
 	getConvID := func() string {
@@ -203,6 +235,7 @@ func (r *Runner) Execute(ctx context.Context, opts domain.PromptOptions) (string
 	// 2. Stream read stdout using bufio.Reader without arbitrary line length limits (prevents stuck pipe deadlocks)
 	reader := bufio.NewReaderSize(stdoutPipe, 64*1024)
 
+readLoop:
 	for {
 		line, readErr := reader.ReadString('\n')
 		if len(line) > 0 {
@@ -225,7 +258,13 @@ func (r *Runner) Execute(ctx context.Context, opts domain.PromptOptions) (string
 						if step.StepType == "tool" && step.State == "ACTIVE" {
 							if !seenToolSteps[step.StepIndex] {
 								seenToolSteps[step.StepIndex] = true
-								handleToolStep(step, getConvID(), opts)
+								if cmdStr := handleToolStep(step, getConvID(), opts); cmdStr != "" {
+									if b := r.checkCommand(cmdStr, opts); b != nil {
+										blocked = b
+										r.killProcessGroup(cmd)
+										break readLoop
+									}
+								}
 							}
 						}
 
@@ -245,6 +284,7 @@ func (r *Runner) Execute(ctx context.Context, opts domain.PromptOptions) (string
 						if ev.Result.Response != "" {
 							finalResponse = ev.Result.Response
 						}
+						deniedActions = append(deniedActions, parseDeniedActions(ev.Result.DeniedActions)...)
 					}
 				}
 			}
@@ -270,6 +310,13 @@ func (r *Runner) Execute(ctx context.Context, opts domain.PromptOptions) (string
 
 	waitErr := cmd.Wait()
 	stderrOutput := stderrBuf.String()
+
+	if blocked != nil {
+		return "", blocked
+	}
+	if len(deniedActions) > 0 && opts.OnDeniedActions != nil {
+		opts.OnDeniedActions(deniedActions)
+	}
 
 	if waitErr != nil {
 		if errors.Is(execCtx.Err(), context.Canceled) {
@@ -328,8 +375,71 @@ func (r *Runner) IsRunning() bool {
 	return r.currentCmd != nil
 }
 
+// checkCommand runs the guard on a command agy just started. It returns an error
+// when the turn must stop, and calls OnRiskyCommand when the guard only warns.
+func (r *Runner) checkCommand(cmdStr string, opts domain.PromptOptions) *domain.BlockedCommandError {
+	if r.guard == nil {
+		return nil
+	}
+	risky, reason := r.guard.Check(cmdStr)
+	if !risky {
+		return nil
+	}
+	if r.blockRisky {
+		return &domain.BlockedCommandError{Command: cmdStr, Reason: reason}
+	}
+	if opts.OnRiskyCommand != nil {
+		opts.OnRiskyCommand(cmdStr, reason)
+	}
+	return nil
+}
+
+// killProcessGroup stops agy and every child it started, such as the shell running a command.
+func (r *Runner) killProcessGroup(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+}
+
+// parseDeniedActions accepts the denied_actions field in either of the shapes it may
+// take (a list of strings or a list of objects) and returns one line per action.
+func parseDeniedActions(raw json.RawMessage) []string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var asStrings []string
+	if err := json.Unmarshal(raw, &asStrings); err == nil {
+		return asStrings
+	}
+	var asObjects []map[string]interface{}
+	if err := json.Unmarshal(raw, &asObjects); err != nil {
+		return []string{strings.TrimSpace(string(raw))}
+	}
+	var out []string
+	for _, obj := range asObjects {
+		var parts []string
+		for _, key := range []string{"tool", "tool_name", "name", "action", "command", "target", "path", "reason", "rule"} {
+			if v, ok := obj[key]; ok && v != nil {
+				if s := strings.TrimSpace(fmt.Sprintf("%v", v)); s != "" {
+					parts = append(parts, s)
+				}
+			}
+		}
+		if len(parts) == 0 {
+			b, _ := json.Marshal(obj)
+			parts = append(parts, string(b))
+		}
+		out = append(out, strings.Join(parts, " · "))
+	}
+	return out
+}
+
 func (r *Runner) buildArgs(opts domain.PromptOptions) []string {
-	args := []string{"-p", opts.Prompt, "--dangerously-skip-permissions", "--output-format", "stream-json"}
+	args := []string{"-p", opts.Prompt, "--output-format", "stream-json"}
+	if r.skipPermissions {
+		args = append(args, "--dangerously-skip-permissions")
+	}
 
 	if opts.ConversationID != "" {
 		args = append(args, "--conversation", opts.ConversationID)
@@ -558,7 +668,7 @@ func readToolCallFromLog(filePath string, targetStep int, toolName string) map[s
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		var entry struct {
-			StepIndex int `json:"step_index"`
+			StepIndex int    `json:"step_index"`
 			Type      string `json:"type"`
 			ToolCalls []struct {
 				Name string                 `json:"name"`
@@ -670,4 +780,3 @@ func unescapeTranscriptArg(raw string) string {
 	}
 	return raw
 }
-

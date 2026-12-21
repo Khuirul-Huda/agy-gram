@@ -13,17 +13,23 @@ import (
 
 // Config holds all application configurations.
 type Config struct {
-	TelegramBotToken string
-	TelegramProxy    string
-	AllowedUserIDs   map[int64]struct{}
-	AgyBinPath       string
-	AgyWorkingDir    string
-	AgyTimeout       time.Duration
-	AgyDefaultMode   string
-	AgyDefaultModel  string
-	VerboseThinking  bool
+	TelegramBotToken  string
+	TelegramProxy     string
+	AllowedUserIDs    map[int64]struct{}
+	AgyBinPath        string
+	AgyWorkingDir     string
+	AgyTimeout        time.Duration
+	AgyDefaultMode    string
+	AgyDefaultModel   string
+	VerboseThinking   bool
 	CopilotBinPath    string
 	CopilotWorkingDir string
+
+	// AgySkipPermissions passes --dangerously-skip-permissions to agy. Off by default.
+	AgySkipPermissions bool
+	// BlockRiskyCommands stops a turn when agy starts a risky command (true by
+	// default); false only sends a warning, as older versions did.
+	BlockRiskyCommands bool
 }
 
 // Load loads configuration from environment variables and optional .env file.
@@ -59,29 +65,36 @@ func Load() (*Config, error) {
 	defaultMode := getEnvOrDefault("AGY_DEFAULT_MODE", "auto")
 	defaultModel := strings.TrimSpace(os.Getenv("AGY_DEFAULT_MODEL"))
 
-	verboseThinkingStr := strings.ToLower(strings.TrimSpace(os.Getenv("AGY_VERBOSE_THINKING")))
-	verboseThinking := verboseThinkingStr == "true" || verboseThinkingStr == "1" || verboseThinkingStr == "yes"
+	verboseThinking := parseBool(os.Getenv("AGY_VERBOSE_THINKING"))
 
 	telegramProxy := strings.TrimSpace(os.Getenv("TELEGRAM_PROXY"))
 	if telegramProxy == "" {
 		telegramProxy = strings.TrimSpace(os.Getenv("HTTPS_PROXY"))
 	}
 
+	riskyMode := strings.ToLower(getEnvOrDefault("AGY_RISKY_COMMANDS", "block"))
+	if riskyMode != "block" && riskyMode != "warn" {
+		return nil, fmt.Errorf("invalid AGY_RISKY_COMMANDS %q: use block or warn", riskyMode)
+	}
+
 	copilotBinPath := getEnvOrDefault("COPILOT_BIN_PATH", "copilot")
 	copilotWorkingDir := getEnvOrDefault("COPILOT_WORKING_DIR", agyWorkingDir)
 
 	return &Config{
-		TelegramBotToken: token,
-		TelegramProxy:    telegramProxy,
-		AllowedUserIDs:   allowedUserIDs,
-		AgyBinPath:       agyBinPath,
-		AgyWorkingDir:    agyWorkingDir,
-		AgyTimeout:       agyTimeout,
-		AgyDefaultMode:   defaultMode,
-		AgyDefaultModel:  defaultModel,
-		VerboseThinking:  verboseThinking,
+		TelegramBotToken:  token,
+		TelegramProxy:     telegramProxy,
+		AllowedUserIDs:    allowedUserIDs,
+		AgyBinPath:        agyBinPath,
+		AgyWorkingDir:     agyWorkingDir,
+		AgyTimeout:        agyTimeout,
+		AgyDefaultMode:    defaultMode,
+		AgyDefaultModel:   defaultModel,
+		VerboseThinking:   verboseThinking,
 		CopilotBinPath:    copilotBinPath,
 		CopilotWorkingDir: copilotWorkingDir,
+
+		AgySkipPermissions: parseBool(os.Getenv("AGY_SKIP_PERMISSIONS")),
+		BlockRiskyCommands: riskyMode == "block",
 	}, nil
 }
 
@@ -123,4 +136,12 @@ func getEnvOrDefault(key, fallback string) string {
 		return fallback
 	}
 	return val
+}
+
+func parseBool(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "1", "yes", "on":
+		return true
+	}
+	return false
 }

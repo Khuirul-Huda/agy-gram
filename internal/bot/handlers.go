@@ -1032,6 +1032,7 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 	defer close(stopTyping)
 
 	var questionOptions []string
+	var deniedActions []string
 
 	opts := domain.PromptOptions{
 		Prompt:          prompt,
@@ -1048,11 +1049,11 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 		OnToolEvent: func(event domain.ToolEvent) {
 			tracker.RecordTool(event)
 		},
-		OnCommand: func(cmd string) {
-			isRisky, pattern := agent.IsCommandRisky(cmd)
-			if isRisky {
-				h.notifyRiskyCommand(c, cmd, pattern, lang)
-			}
+		OnRiskyCommand: func(cmd, reason string) {
+			h.notifyRiskyCommand(c, cmd, reason, lang)
+		},
+		OnDeniedActions: func(actions []string) {
+			deniedActions = append(deniedActions, actions...)
 		},
 		OnQuestion: func(question string, options []string, isMulti bool) {
 			questionOptions = options
@@ -1080,6 +1081,10 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 			}
 			return tracker.OverwriteError(c, cancelMsg)
 		}
+		var blocked *domain.BlockedCommandError
+		if errors.As(err, &blocked) {
+			return tracker.OverwriteNotice(c, msgCommandBlocked(lang, blocked.Command, blocked.Reason))
+		}
 		return tracker.OverwriteError(c, err.Error())
 	}
 
@@ -1090,6 +1095,9 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 	cleanOutput, buttons := ExtractInteractiveButtons(output)
 	if len(buttons) == 0 && len(questionOptions) > 0 {
 		buttons = questionOptions
+	}
+	if len(deniedActions) > 0 {
+		cleanOutput = fmt.Sprintf("%s\n\n%s", cleanOutput, msgDeniedActions(lang, deniedActions))
 	}
 	cleanOutput = fmt.Sprintf("%s\n\n%s", cleanOutput, msgElapsedFooter(lang, elapsed))
 
@@ -1143,4 +1151,14 @@ func (h *Handler) HandleTurnResumeCallback(c tele.Context) error {
 	session := h.getSession(c)
 	session.SetContinue(true)
 	return h.executePrompt(c, "Lanjutkan instruksi sebelumnya yang sempat terhenti karena restart.")
+}
+
+// workspaceFor returns the session's workspace, or the configured default.
+func (h *Handler) workspaceFor(s domain.SessionManager) string {
+	if s != nil {
+		if ws := s.GetWorkspace(); ws != "" {
+			return ws
+		}
+	}
+	return "/home/huda"
 }
