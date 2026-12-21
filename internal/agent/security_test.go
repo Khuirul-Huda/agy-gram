@@ -38,6 +38,8 @@ func TestIsCommandRisky(t *testing.T) {
 		"git reset --hard HEAD~3",
 		"git clean -fdx",
 		"bash -c 'rm -rf /'",
+		"/bin/bash -lc 'rm -rf ./build'",
+		"zsh -ec \"find . -delete\"",
 		"timeout 10 rm -rf /data",
 		"FOO=1 rm -rf x",
 	}

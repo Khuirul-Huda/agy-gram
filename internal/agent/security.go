@@ -175,15 +175,6 @@ func hasArg(args []string, values ...string) bool {
 	return false
 }
 
-func indexOf(args []string, value string) int {
-	for i, a := range args {
-		if a == value {
-			return i
-		}
-	}
-	return -1
-}
-
 func touchesWidePath(args []string) bool {
 	for _, a := range args {
 		switch a {
@@ -276,9 +267,12 @@ func checkSegment(fields []string) (bool, string) {
 		}
 	case prog == "userdel", prog == "deluser", prog == "passwd":
 		return true, prog + " changes system accounts"
-	case prog == "sh", prog == "bash", prog == "zsh", prog == "dash":
-		if i := indexOf(args, "-c"); i >= 0 {
-			return checkSegment(args[i+1:])
+	case prog == "sh", prog == "bash", prog == "zsh", prog == "dash", prog == "ksh", prog == "fish":
+		// -c, or a flag group holding c such as -lc or -ec (bash -lc 'rm -rf x').
+		for i, a := range args {
+			if len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.ContainsRune(a[1:], 'c') {
+				return checkSegment(args[i+1:])
+			}
 		}
 	case prog == "eval":
 		return checkSegment(args)
