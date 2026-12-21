@@ -1,4 +1,4 @@
-# AGY-Gram 🤖⚡
+# Agent-Gram (dulu AGY-Gram) 🤖⚡
 
 <p align="center">
   <strong>Bridge Telegram Ultra-Ringan & Berkinerja Tinggi Khusus Google Antigravity CLI (<code>agy</code>)</strong><br>
@@ -51,6 +51,34 @@ Proyek ini dirancang secara spesifik sebagai jembatan terbaik bagi **Google Anti
   * Pantau sisa kuota model Antigravity dan jadwal reset limit mingguan secara langsung.
 * 🛡️ **Isolasi Process Group Aman:**
   * Menjalankan `agy` dengan isolasi `Setpgid: true`. Pembatalan via `/stop` atau batas waktu timeout akan mematikan seluruh proses turunan tanpa meninggalkan *zombie process*.
+
+---
+
+## 🧩 Agent
+
+Agent-Gram berbicara dengan coding agent lewat [Agent Client Protocol](https://agentclientprotocol.com) (ACP). Setiap topik forum memilih agent sendiri dengan `/agent`, jadi satu topik bisa memakai Claude Code sementara topik lain memakai Codex.
+
+| Agent | Nama preset | Instalasi | Login |
+| :--- | :--- | :--- | :--- |
+| Antigravity | `agy` | [antigravity.google](https://antigravity.google) | login `agy`. `AGY_RUNNER=acp` memakai `agy acp`; default tetap `agy -p` |
+| Claude Code | `claude` | `npm i -g @agentclientprotocol/claude-agent-acp` | login `claude`, atau `ANTHROPIC_API_KEY` |
+| Codex | `codex` | `npm i -g @agentclientprotocol/codex-acp` | login ChatGPT (`codex login`) atau `OPENAI_API_KEY` |
+| OpenCode | `opencode` | `npm i -g opencode-ai` | `opencode auth login` (provider apa pun, termasuk DeepSeek) |
+| DeepSeek | `deepseek` | sama dengan Claude Code | `DEEPSEEK_API_KEY` ([panduan DeepSeek untuk Claude Code](https://api-docs.deepseek.com/guides/agent_integrations/claude_code)) |
+| Gemini CLI | `gemini` | `npm i -g @google/gemini-cli` | login `gemini` |
+| GitHub Copilot | `copilot` / `copilot-print` | `npm i -g @github/copilot` | login `copilot` |
+| Lainnya | nama bebas | isi `AGENT_<NAMA>_COMMAND` | |
+
+```ini
+AGENTS=claude,codex,opencode,deepseek,agy
+DEEPSEEK_API_KEY=sk-...
+```
+
+* **Izin:** permintaan izin agent muncul sebagai tombol Izinkan / Selalu / Tolak di topik. Yang tidak dijawab ditolak setelah `PERMISSION_TIMEOUT_SECONDS`. "Selalu" tidak pernah ditawarkan untuk perintah yang ditandai berisiko.
+* **Mode:** `/mode auto | accept-edits | plan` dipetakan ke mode masing-masing agent.
+* **Model:** `/model` menampilkan model dari agent topik ini; `/model <id>` untuk yang lain.
+* **Satu login per agent, milikmu sendiri:** Agent-Gram menjalankan CLI resmi tiap agent di mesinmu dan tidak menyentuh token-nya. Setiap agent tetap login ke akunmu sendiri, sesuai ketentuan agent itu.
+* **Ganti agent** = percakapan baru di topik itu.
 
 ---
 
@@ -207,6 +235,7 @@ pm2 save
 ### 3. Perintah Makefile
 
 * `make test` : Menjalankan automated unit test untuk seluruh paket.
+* `make e2e-agents && make e2e` : Memasang Claude Code, Codex dan OpenCode (di `.e2e-agents/`) lalu menjalankan tes end-to-end: agent asli melawan mock model lokal, plus seluruh bot melawan Telegram API palsu. Tanpa API key.
 * `make build` : Mengompilasi ulang binary.
 * `make pm2-restart` : Kompilasi ulang dan me-reload service PM2.
 * `make pm2-stop` : Menghentikan service PM2.

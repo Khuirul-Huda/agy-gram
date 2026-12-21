@@ -1,4 +1,4 @@
-.PHONY: all build run test clean pm2-start pm2-stop pm2-restart pm2-logs
+.PHONY: all build run test e2e e2e-agents clean pm2-start pm2-stop pm2-restart pm2-logs
 
 BINARY_NAME=agy-gram
 BIN_DIR=bin
@@ -17,6 +17,19 @@ run: build
 
 test:
 	go test -v ./...
+
+# Versions the end-to-end tests were last run with.
+E2E_AGENTS_DIR ?= .e2e-agents
+E2E_PACKAGES = opencode-ai@1.19.6 @agentclientprotocol/claude-agent-acp@0.119.0 @agentclientprotocol/codex-acp@2.16.1
+
+# Install the agent CLIs used by the end-to-end tests into $(E2E_AGENTS_DIR).
+e2e-agents:
+	@mkdir -p $(E2E_AGENTS_DIR)
+	cd $(E2E_AGENTS_DIR) && ( [ -f package.json ] || npm init -y >/dev/null ) && npm install --no-audit --no-fund $(E2E_PACKAGES)
+
+# Real agents, mock model, fake Telegram: see internal/e2e.
+e2e:
+	AGENT_GRAM_E2E_BIN=$(abspath $(E2E_AGENTS_DIR))/node_modules/.bin go test -tags e2e -count=1 -v ./internal/e2e/
 
 clean:
 	@rm -rf $(BIN_DIR)
