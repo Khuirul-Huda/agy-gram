@@ -25,7 +25,7 @@ E2E_PACKAGES = opencode-ai@1.19.6 @agentclientprotocol/claude-agent-acp@0.119.0 
 # Install the agent CLIs used by the end-to-end tests into $(E2E_AGENTS_DIR).
 e2e-agents:
 	@mkdir -p $(E2E_AGENTS_DIR)
-	cd $(E2E_AGENTS_DIR) && ( [ -f package.json ] || npm init -y >/dev/null ) && npm install --no-audit --no-fund $(E2E_PACKAGES)
+	cd $(E2E_AGENTS_DIR) && ( [ -f package.json ] || echo '{"name":"agent-gram-e2e","private":true}' > package.json ) && npm install --no-audit --no-fund $(E2E_PACKAGES)
 
 # Real agents, mock model, fake Telegram: see internal/e2e.
 e2e:
