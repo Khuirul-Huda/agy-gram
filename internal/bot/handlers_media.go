@@ -1,7 +1,9 @@
 package bot
 
 import (
+	"errors"
 	"fmt"
+	"html"
 	"io"
 	"os"
 	"path/filepath"
@@ -110,9 +112,13 @@ func (h *Handler) HandleFileDownloadCallback(c tele.Context) error {
 		return nil
 	}
 
-	filePath := cb.Data
-	if _, err := os.Stat(filePath); os.IsNotExist(err) {
-		return c.Send(fmt.Sprintf("❌ File tidak ditemukan: <code>%s</code>", filePath), tele.ModeHTML)
+	ws := h.workspaceFor(h.getSession(c))
+	filePath, err := resolveInsideWorkspace(ws, cb.Data)
+	if err != nil {
+		return c.Send(fmt.Sprintf("⛔ File di luar workspace aktif tidak bisa diunduh: <code>%s</code>", html.EscapeString(cb.Data)), tele.ModeHTML)
+	}
+	if info, statErr := os.Stat(filePath); statErr != nil || info.IsDir() {
+		return c.Send(fmt.Sprintf("❌ File tidak ditemukan: <code>%s</code>", html.EscapeString(cb.Data)), tele.ModeHTML)
 	}
 
 	doc := &tele.Document{
@@ -122,4 +128,30 @@ func (h *Handler) HandleFileDownloadCallback(c tele.Context) error {
 	}
 
 	return c.Send(doc, tele.ModeHTML)
+}
+
+var errOutsideWorkspace = errors.New("path is outside the active workspace")
+
+// resolveInsideWorkspace resolves symlinks in both paths and only accepts a target
+// that sits inside the workspace, so a callback cannot ask for /etc/shadow or ~/.ssh.
+func resolveInsideWorkspace(workspace, target string) (string, error) {
+	if workspace == "" || target == "" {
+		return "", errOutsideWorkspace
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(workspace, target)
+	}
+	wsReal, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		return "", err
+	}
+	targetReal, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(wsReal, targetReal)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", errOutsideWorkspace
+	}
+	return targetReal, nil
 }

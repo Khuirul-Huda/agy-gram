@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -53,5 +54,67 @@ func TestGetGitDiff_CleanAndDirty(t *testing.T) {
 	}
 	if len(diff) == 0 {
 		t.Errorf("expected non-empty diff")
+	}
+}
+
+func initRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"config", "user.email", "test@example.com"},
+		{"config", "user.name", "Tester"},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a\n"), 0644)
+	_ = exec.Command("git", "-C", dir, "add", ".").Run()
+	_ = exec.Command("git", "-C", dir, "commit", "-qm", "init").Run()
+	return dir
+}
+
+func TestUndoPreviewListsUntrackedFiles(t *testing.T) {
+	dir := initRepo(t)
+
+	if _, has := undoPreview(dir); has {
+		t.Fatal("expected nothing to undo in a clean repo")
+	}
+
+	_ = os.WriteFile(filepath.Join(dir, "a.txt"), []byte("changed\n"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "scratch.log"), []byte("x"), 0644)
+
+	preview, has := undoPreview(dir)
+	if !has {
+		t.Fatal("expected changes to undo")
+	}
+	if !strings.Contains(preview, "a.txt") || !strings.Contains(preview, "Would remove scratch.log") {
+		t.Errorf("preview should list the modified file and what git clean would delete, got:\n%s", preview)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "scratch.log")); err != nil {
+		t.Error("preview must not delete anything")
+	}
+}
+
+func TestCommitsAhead(t *testing.T) {
+	remote := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", "--bare", remote).CombinedOutput(); err != nil {
+		t.Fatalf("init bare: %v %s", err, out)
+	}
+	dir := initRepo(t)
+	if commitsAhead(dir) != 0 {
+		t.Error("no upstream should report 0")
+	}
+	_ = exec.Command("git", "-C", dir, "remote", "add", "origin", remote).Run()
+	if out, err := exec.Command("git", "-C", dir, "push", "-qu", "origin", "HEAD").CombinedOutput(); err != nil {
+		t.Fatalf("push: %v %s", err, out)
+	}
+	_ = os.WriteFile(filepath.Join(dir, "b.txt"), []byte("b\n"), 0644)
+	_ = exec.Command("git", "-C", dir, "add", ".").Run()
+	_ = exec.Command("git", "-C", dir, "commit", "-qm", "second").Run()
+
+	if got := commitsAhead(dir); got != 1 {
+		t.Errorf("expected 1 commit ahead, got %d", got)
 	}
 }

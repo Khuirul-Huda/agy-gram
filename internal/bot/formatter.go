@@ -634,3 +634,19 @@ func FormatMarkdownTables(input string) string {
 	return result
 }
 
+
+// truncateRunes cuts s to at most maxRunes characters without splitting a
+// multi-byte character, and appends suffix when it cut anything.
+func truncateRunes(s string, maxRunes int, suffix string) string {
+	if maxRunes <= 0 {
+		return suffix
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i] + suffix
+		}
+		count++
+	}
+	return s
+}
