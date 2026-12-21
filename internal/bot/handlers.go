@@ -169,6 +169,25 @@ type Handler struct {
 	monitor     domain.MetricsCollector
 	store       *storage.BoltStore
 	choiceCache sync.Map
+	settings    Settings
+}
+
+// Settings holds the deployment-specific values the handlers need, so no
+// personal paths or commands live in code.
+type Settings struct {
+	// DefaultWorkspace is used when a session has no workspace yet.
+	DefaultWorkspace string
+	// Workspaces are offered as shortcuts in the workspace menu.
+	Workspaces []config.Workspace
+	// RestartCommand is run (via sh -c) by /restart.
+	RestartCommand string
+	// EdgeTTSBin is the edge-tts binary for voice replies; empty means PATH.
+	EdgeTTSBin string
+}
+
+// Configure applies deployment settings. Call it once before the bot starts.
+func (h *Handler) Configure(s Settings) {
+	h.settings = s
 }
 
 // NewHandler creates a new Handler instance with optional bolt store for recovery journaling.
@@ -235,10 +254,7 @@ func (h *Handler) buildMainMenu() (string, *tele.ReplyMarkup) {
 		}
 	}
 
-	currentWs := h.session.GetWorkspace()
-	if currentWs == "" {
-		currentWs = "/home/huda"
-	}
+	currentWs := h.workspaceFor(h.session)
 
 	text := fmt.Sprintf(`🎮 <b>AGY-Gram Control Panel</b>
 
@@ -297,7 +313,11 @@ func (h *Handler) HandleRestart(c tele.Context) error {
 	// Execute detached restart command after 1.5 second delay
 	go func() {
 		time.Sleep(1500 * time.Millisecond)
-		cmd := exec.Command("sh", "-c", "sleep 1 && pm2 restart agy-gram")
+		restart := h.settings.RestartCommand
+		if restart == "" {
+			restart = "pm2 restart agy-gram"
+		}
+		cmd := exec.Command("sh", "-c", "sleep 1 && "+restart)
 		_ = cmd.Start()
 	}()
 
@@ -1109,11 +1129,7 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 	}
 
 	// GitOps on-the-go: if uncommitted changes exist in workspace, attach GitOps buttons
-	ws := session.GetWorkspace()
-	if ws == "" {
-		ws = "/home/huda"
-	}
-	menu = h.attachGitOpsButtons(menu, ws, lang)
+	menu = h.attachGitOpsButtons(menu, h.workspaceFor(session), lang)
 
 	// Voice OUT: attach Edge-TTS audio playback button
 	menu = attachTTSButton(menu, lang)
@@ -1160,5 +1176,11 @@ func (h *Handler) workspaceFor(s domain.SessionManager) string {
 			return ws
 		}
 	}
-	return "/home/huda"
+	if h.settings.DefaultWorkspace != "" {
+		return h.settings.DefaultWorkspace
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return home
+	}
+	return "."
 }

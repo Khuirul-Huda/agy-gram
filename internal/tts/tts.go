@@ -12,7 +12,6 @@ import (
 )
 
 var (
-	edgeTTSBin = "/home/huda/.local/share/edge-tts-venv/bin/edge-tts"
 	stripRegex = regexp.MustCompile("(?s)```.*?```|`.*?`|<.*?>|[*_#~>]")
 )
 
@@ -21,11 +20,21 @@ type Synthesizer struct {
 	binPath string
 }
 
-// NewSynthesizer initializes an Edge-TTS synthesizer instance.
+// NewSynthesizer initializes an Edge-TTS synthesizer that finds edge-tts in PATH.
 func NewSynthesizer() *Synthesizer {
-	bin := edgeTTSBin
+	return NewSynthesizerAt("")
+}
+
+// NewSynthesizerAt uses the given edge-tts binary (EDGE_TTS_BIN), falling back to PATH.
+func NewSynthesizerAt(binPath string) *Synthesizer {
+	bin := binPath
+	if bin == "" {
+		bin = "edge-tts"
+	}
 	if _, err := os.Stat(bin); err != nil {
-		if path, err := exec.LookPath("edge-tts"); err == nil {
+		if path, err := exec.LookPath(bin); err == nil {
+			bin = path
+		} else if path, err := exec.LookPath("edge-tts"); err == nil {
 			bin = path
 		}
 	}

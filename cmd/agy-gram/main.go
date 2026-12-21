@@ -52,7 +52,7 @@ func main() {
 	defer store.Close()
 
 	// Initialize core components following Clean Architecture
-	guard := agent.NewCommandGuard(nil)
+	guard := agent.NewCommandGuard(cfg.ProtectedPaths)
 	if cfg.AgySkipPermissions {
 		slog.Warn("AGY_SKIP_PERMISSIONS is on: agy will run every tool without asking. Only the command guard stands in the way.")
 	}
@@ -65,6 +65,12 @@ func main() {
 	session := agent.NewSession(cfg.AgyDefaultMode, cfg.AgyDefaultModel, cfg.VerboseThinking, store)
 	monitor := system.NewMonitor(agyRunner)
 	handler := bot.NewHandler(runner, session, monitor, store)
+	handler.Configure(bot.Settings{
+		DefaultWorkspace: cfg.AgyWorkingDir,
+		Workspaces:       cfg.Workspaces,
+		RestartCommand:   cfg.RestartCommand,
+		EdgeTTSBin:       cfg.EdgeTTSBin,
+	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

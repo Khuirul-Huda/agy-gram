@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,22 @@ type Config struct {
 	// BlockRiskyCommands stops a turn when agy starts a risky command (true by
 	// default); false only sends a warning, as older versions did.
 	BlockRiskyCommands bool
+
+	// Workspaces are the shortcuts shown in the workspace menu (WORKSPACES=name:path,...).
+	// When unset there is one entry for AgyWorkingDir.
+	Workspaces []Workspace
+	// ProtectedPaths are paths no agent command may touch (PROTECTED_PATHS=path,...).
+	ProtectedPaths []string
+	// EdgeTTSBin is the edge-tts binary; empty means look it up in PATH.
+	EdgeTTSBin string
+	// RestartCommand restarts the bot from /restart (default: pm2 restart agy-gram).
+	RestartCommand string
+}
+
+// Workspace is a named working directory offered in the workspace menu.
+type Workspace struct {
+	Name string
+	Path string
 }
 
 // Load loads configuration from environment variables and optional .env file.
@@ -77,6 +94,15 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("invalid AGY_RISKY_COMMANDS %q: use block or warn", riskyMode)
 	}
 
+	if abs, absErr := filepath.Abs(agyWorkingDir); absErr == nil {
+		agyWorkingDir = abs
+	}
+
+	workspaces, err := parseWorkspaces(os.Getenv("WORKSPACES"), agyWorkingDir)
+	if err != nil {
+		return nil, fmt.Errorf("invalid WORKSPACES: %w", err)
+	}
+
 	copilotBinPath := getEnvOrDefault("COPILOT_BIN_PATH", "copilot")
 	copilotWorkingDir := getEnvOrDefault("COPILOT_WORKING_DIR", agyWorkingDir)
 
@@ -95,6 +121,11 @@ func Load() (*Config, error) {
 
 		AgySkipPermissions: parseBool(os.Getenv("AGY_SKIP_PERMISSIONS")),
 		BlockRiskyCommands: riskyMode == "block",
+
+		Workspaces:     workspaces,
+		ProtectedPaths: splitList(os.Getenv("PROTECTED_PATHS")),
+		EdgeTTSBin:     strings.TrimSpace(os.Getenv("EDGE_TTS_BIN")),
+		RestartCommand: getEnvOrDefault("RESTART_COMMAND", "pm2 restart agy-gram"),
 	}, nil
 }
 
@@ -144,4 +175,34 @@ func parseBool(raw string) bool {
 		return true
 	}
 	return false
+}
+
+// parseWorkspaces reads "name:path,name:path". The first colon splits name and path.
+func parseWorkspaces(raw, fallbackDir string) ([]Workspace, error) {
+	var out []Workspace
+	for _, item := range splitList(raw) {
+		name, path, ok := strings.Cut(item, ":")
+		name, path = strings.TrimSpace(name), strings.TrimSpace(path)
+		if !ok || name == "" || path == "" {
+			return nil, fmt.Errorf("entry %q must look like name:/absolute/path", item)
+		}
+		if !filepath.IsAbs(path) {
+			return nil, fmt.Errorf("path in %q must be absolute", item)
+		}
+		out = append(out, Workspace{Name: name, Path: filepath.Clean(path)})
+	}
+	if len(out) == 0 {
+		out = []Workspace{{Name: "Home", Path: fallbackDir}}
+	}
+	return out, nil
+}
+
+func splitList(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

@@ -71,18 +71,14 @@ func (h *Handler) HandleVoiceTTSCallback(c tele.Context) error {
 	// Immediate visual feedback on the button to prevent duplicate clicks
 	updateTTSButtonState(bot, msg, labels.rendering, "voice_loading")
 
-	ws := session.GetWorkspace()
-	if ws == "" {
-		ws = "/home/huda"
-	}
-	outDir := filepath.Join(ws, "uploads")
+	outDir := filepath.Join(h.workspaceFor(session), "uploads")
 
 	// Execute synthesis asynchronously so it never blocks the bot or active agent turns
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), ttsSynthesisTimeout)
 		defer cancel()
 
-		synth := tts.NewSynthesizer()
+		synth := tts.NewSynthesizerAt(h.settings.EdgeTTSBin)
 		if !synth.IsAvailable() {
 			updateTTSButtonState(bot, msg, labels.initial, "voice_tts")
 			_, _ = bot.Send(recipient, "❌ Layanan Edge-TTS belum tersedia di server.")

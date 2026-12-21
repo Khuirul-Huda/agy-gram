@@ -25,10 +25,7 @@ func (h *Handler) HandlePhoto(c tele.Context) error {
 		caption = "Tolong analisis dan jelaskan gambar/screenshot ini secara detail."
 	}
 
-	ws := h.session.GetWorkspace()
-	if ws == "" {
-		ws = "/home/huda"
-	}
+	ws := h.workspaceFor(h.getSession(c))
 
 	// Prepare uploads directory in workspace
 	uploadDir := filepath.Join(ws, "uploads")
@@ -72,10 +69,7 @@ func (h *Handler) HandleDocument(c tele.Context) error {
 		caption = fmt.Sprintf("Analisis dokumen/kode berikut: %s", doc.FileName)
 	}
 
-	ws := h.session.GetWorkspace()
-	if ws == "" {
-		ws = "/home/huda"
-	}
+	ws := h.workspaceFor(h.getSession(c))
 
 	uploadDir := filepath.Join(ws, "uploads")
 	_ = os.MkdirAll(uploadDir, 0755)
