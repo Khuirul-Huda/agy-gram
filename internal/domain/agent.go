@@ -114,6 +114,13 @@ type AgentRunner interface {
 	IsRunning() bool
 }
 
+// TopicRunners hands out one runner per chat topic, so topics can run turns
+// side by side. The key is the same "chatID:threadID" key sessions use; ""
+// is the default (non-topic) runner.
+type TopicRunners interface {
+	ForTopic(key string) AgentRunner
+}
+
 // BackendSwitcher allows switching between agent backend implementations at runtime.
 type BackendSwitcher interface {
 	SetBackend(name string) error

@@ -178,3 +178,10 @@ func msgDeniedActions(lang string, actions []string) string {
 	}
 	return sb.String()
 }
+
+func msgTooManyTurns(lang string) string {
+	if lang == "en" {
+		return "⏳ <b>Other topics are already running the maximum number of turns.</b>\nTry again when one finishes, or raise <code>MAX_CONCURRENT_TURNS</code>."
+	}
+	return "⏳ <b>Topik lain sedang menjalankan jumlah giliran maksimum.</b>\nCoba lagi setelah salah satunya selesai, atau naikkan <code>MAX_CONCURRENT_TURNS</code>."
+}

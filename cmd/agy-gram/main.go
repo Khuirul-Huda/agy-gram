@@ -56,14 +56,19 @@ func main() {
 	if cfg.AgySkipPermissions {
 		slog.Warn("AGY_SKIP_PERMISSIONS is on: agy will run every tool without asking. Only the command guard stands in the way.")
 	}
-	agyRunner := agent.NewRunner(cfg.AgyBinPath, cfg.AgyWorkingDir, cfg.AgyTimeout,
-		agent.WithSkipPermissions(cfg.AgySkipPermissions),
-		agent.WithCommandGuard(guard, cfg.BlockRiskyCommands),
-	)
-	copilotRunner := agent.NewCopilotRunner(cfg.CopilotBinPath, cfg.CopilotWorkingDir, cfg.AgyTimeout)
-	runner := agent.NewMultiRunner(agyRunner, copilotRunner)
+	newAgyRunner := func() *agent.Runner {
+		return agent.NewRunner(cfg.AgyBinPath, cfg.AgyWorkingDir, cfg.AgyTimeout,
+			agent.WithSkipPermissions(cfg.AgySkipPermissions),
+			agent.WithCommandGuard(guard, cfg.BlockRiskyCommands),
+		)
+	}
+	// One runner per forum topic, so topics no longer wait on each other.
+	runner := agent.NewRunnerPool(func() domain.AgentRunner {
+		copilot := agent.NewCopilotRunner(cfg.CopilotBinPath, cfg.CopilotWorkingDir, cfg.AgyTimeout)
+		return agent.NewMultiRunner(newAgyRunner(), copilot)
+	}, cfg.MaxConcurrentTurns)
 	session := agent.NewSession(cfg.AgyDefaultMode, cfg.AgyDefaultModel, cfg.VerboseThinking, store)
-	monitor := system.NewMonitor(agyRunner)
+	monitor := system.NewMonitor(runner)
 	handler := bot.NewHandler(runner, session, monitor, store)
 	handler.Configure(bot.Settings{
 		DefaultWorkspace: cfg.AgyWorkingDir,

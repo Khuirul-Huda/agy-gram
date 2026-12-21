@@ -41,6 +41,8 @@ type Config struct {
 	EdgeTTSBin string
 	// RestartCommand restarts the bot from /restart (default: pm2 restart agy-gram).
 	RestartCommand string
+	// MaxConcurrentTurns caps how many topics can run a turn at once (default 2, 0 = no cap).
+	MaxConcurrentTurns int
 }
 
 // Workspace is a named working directory offered in the workspace menu.
@@ -103,6 +105,11 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("invalid WORKSPACES: %w", err)
 	}
 
+	maxTurns, err := strconv.Atoi(getEnvOrDefault("MAX_CONCURRENT_TURNS", "2"))
+	if err != nil || maxTurns < 0 {
+		return nil, fmt.Errorf("invalid MAX_CONCURRENT_TURNS %q: use a whole number, 0 for no cap", os.Getenv("MAX_CONCURRENT_TURNS"))
+	}
+
 	copilotBinPath := getEnvOrDefault("COPILOT_BIN_PATH", "copilot")
 	copilotWorkingDir := getEnvOrDefault("COPILOT_WORKING_DIR", agyWorkingDir)
 
@@ -126,6 +133,8 @@ func Load() (*Config, error) {
 		ProtectedPaths: splitList(os.Getenv("PROTECTED_PATHS")),
 		EdgeTTSBin:     strings.TrimSpace(os.Getenv("EDGE_TTS_BIN")),
 		RestartCommand: getEnvOrDefault("RESTART_COMMAND", "pm2 restart agy-gram"),
+
+		MaxConcurrentTurns: maxTurns,
 	}, nil
 }
 

@@ -80,13 +80,19 @@ func CheckAndNotifyRestart(b *tele.Bot, session domain.SessionManager, cfg *conf
 	// 1. Check if there was an in-flight active turn that was interrupted by the restart
 	if len(store) > 0 && store[0] != nil {
 		sStore := store[0]
-		if activeTurn, tErr := sStore.LoadActiveTurn(); tErr == nil && activeTurn != nil {
-			slog.Info("Found interrupted active turn from prior execution", "chat_id", activeTurn.ChatID, "msg_id", activeTurn.MessageID)
+		activeTurns, _ := sStore.LoadActiveTurns()
+		for i := range activeTurns {
+			activeTurn := &activeTurns[i]
+			slog.Info("Found interrupted active turn from prior execution", "chat_id", activeTurn.ChatID, "thread_id", activeTurn.ThreadID, "msg_id", activeTurn.MessageID)
+			topicSession := session
+			if session != nil {
+				topicSession = session.ForTopic(activeTurn.ChatID, activeTurn.ThreadID)
+			}
 
 			var delivered bool
 			if activeTurn.ConversationID != "" {
 				if resp, rErr := agent.GetLatestAssistantResponse(activeTurn.ConversationID); rErr == nil && resp != nil {
-					lastDelivered := session.GetLastDeliveredStepIndex()
+					lastDelivered := topicSession.GetLastDeliveredStepIndex()
 					if resp.StepIndex > lastDelivered && strings.TrimSpace(resp.Content) != "" {
 						slog.Info("Interrupted turn had completed response in transcript, delivering to user", "step", resp.StepIndex)
 						msg := &tele.Message{ID: activeTurn.MessageID, Chat: &tele.Chat{ID: activeTurn.ChatID}}
@@ -100,7 +106,7 @@ func CheckAndNotifyRestart(b *tele.Bot, session domain.SessionManager, cfg *conf
 								_, _ = b.Send(&tele.Chat{ID: activeTurn.ChatID}, MarkdownToTelegramHTML(chunks[i]), tele.ModeHTML)
 							}
 						}
-						session.SetLastDeliveredStepIndex(resp.StepIndex)
+						topicSession.SetLastDeliveredStepIndex(resp.StepIndex)
 						delivered = true
 					}
 				}
@@ -116,9 +122,8 @@ func CheckAndNotifyRestart(b *tele.Bot, session domain.SessionManager, cfg *conf
 				notice := fmt.Sprintf("⚠️ <b>Service telah direstart saat instruksi ini sedang diproses:</b>\n<i>\"%s\"</i>\n\nKonteks percakapan tetap tersimpan aman di server. Klik tombol di bawah untuk melanjutkan.", html.EscapeString(activeTurn.Prompt))
 				_, _ = safeEditMessage(b, targetMsg, notice, menu, tele.ModeHTML)
 			}
-
-			_ = sStore.ClearActiveTurn()
 		}
+		_ = sStore.ClearActiveTurn()
 	}
 
 	// 2. Fallback check if there was an undelivered response in transcript without active turn marker
@@ -402,12 +407,13 @@ func (h *Handler) HandleStatusCallback(c tele.Context) error {
 
 // HandleStopCallback terminates active agent.
 func (h *Handler) HandleStopCallback(c tele.Context) error {
-	if !h.runner.IsRunning() {
+	runner := h.runnerFor(c)
+	if !runner.IsRunning() {
 		_ = c.Respond(&tele.CallbackResponse{Text: "Tidak ada proses agent yang sedang berjalan."})
 		return nil
 	}
 
-	if h.runner.CancelCurrent() {
+	if runner.CancelCurrent() {
 		_ = c.Respond(&tele.CallbackResponse{Text: "Proses agent berhasil dihentikan."})
 		return c.Send("🛑 <b>Proses agent berhasil dihentikan paksa.</b>", tele.ModeHTML)
 	}
@@ -893,11 +899,12 @@ Jika diaktifkan (ON), log penalaran (thinking block) model AI akan dikirim secar
 
 // HandleCancel terminates the active agent process.
 func (h *Handler) HandleCancel(c tele.Context) error {
-	if !h.runner.IsRunning() {
+	runner := h.runnerFor(c)
+	if !runner.IsRunning() {
 		return c.Send("ℹ️ Tidak ada proses agent yang sedang berjalan.")
 	}
 
-	if h.runner.CancelCurrent() {
+	if runner.CancelCurrent() {
 		return c.Send("🛑 <b>Proses agent berhasil dihentikan paksa.</b>", tele.ModeHTML)
 	}
 
@@ -912,7 +919,7 @@ func (h *Handler) HandlePrompt(c tele.Context) error {
 	}
 
 	// Live Steering by default: if an execution is active, steer it dynamically
-	if h.runner.IsRunning() {
+	if h.runnerFor(c).IsRunning() {
 		return h.handleSteer(c, prompt)
 	}
 
@@ -930,15 +937,16 @@ func (h *Handler) handleSteer(c tele.Context, prompt string) error {
 	_ = c.Send(steerNotice, tele.ModeHTML)
 
 	// Cleanly abort the active process
-	h.runner.CancelCurrent()
+	runner := h.runnerFor(c)
+	runner.CancelCurrent()
 
 	// Wait up to 4s for previous process group to teardown cleanly
-	for i := 0; i < 20 && h.runner.IsRunning(); i++ {
+	for i := 0; i < 20 && runner.IsRunning(); i++ {
 		time.Sleep(200 * time.Millisecond)
 	}
 
-	if h.runner.IsRunning() {
-		h.runner.CancelCurrent()
+	if runner.IsRunning() {
+		runner.CancelCurrent()
 		time.Sleep(200 * time.Millisecond)
 	}
 
@@ -1016,7 +1024,8 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 		session.SetLastUserID(sender.ID)
 	}
 
-	if h.runner.IsRunning() {
+	runner := h.runnerFor(c)
+	if runner.IsRunning() {
 		if lang == "en" {
 			return c.Send("⚠️ Agent is already processing a request. Use /stop to cancel it.")
 		}
@@ -1041,8 +1050,9 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 			Prompt:         prompt,
 			StartedAt:      time.Now(),
 		})
+		chatID := c.Chat().ID
 		defer func() {
-			_ = h.store.ClearActiveTurn()
+			_ = h.store.ClearActiveTurnFor(chatID, threadID)
 		}()
 	}
 
@@ -1090,7 +1100,7 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 	}
 
 	startTime := time.Now()
-	output, err := h.runner.Execute(context.Background(), opts)
+	output, err := runner.Execute(context.Background(), opts)
 	elapsed := time.Since(startTime).Round(time.Millisecond)
 
 	if err != nil {
@@ -1100,6 +1110,9 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 				cancelMsg = "🛑 Request cancelled."
 			}
 			return tracker.OverwriteError(c, cancelMsg)
+		}
+		if errors.Is(err, domain.ErrTooManyTurns) {
+			return tracker.OverwriteNotice(c, msgTooManyTurns(lang))
 		}
 		var blocked *domain.BlockedCommandError
 		if errors.As(err, &blocked) {
@@ -1183,4 +1196,31 @@ func (h *Handler) workspaceFor(s domain.SessionManager) string {
 		return home
 	}
 	return "."
+}
+
+// topicKey identifies a forum topic the same way sessions do; "" is the main chat.
+func topicKey(c tele.Context) string {
+	if c == nil || c.Chat() == nil {
+		return ""
+	}
+	threadID := 0
+	if c.Message() != nil {
+		threadID = c.Message().ThreadID
+	}
+	if c.Callback() != nil && c.Callback().Message != nil {
+		threadID = c.Callback().Message.ThreadID
+	}
+	if threadID == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", c.Chat().ID, threadID)
+}
+
+// runnerFor returns the runner for the topic a message came from, so topics
+// run their turns side by side instead of waiting on one global runner.
+func (h *Handler) runnerFor(c tele.Context) domain.AgentRunner {
+	if tr, ok := h.runner.(domain.TopicRunners); ok {
+		return tr.ForTopic(topicKey(c))
+	}
+	return h.runner
 }
