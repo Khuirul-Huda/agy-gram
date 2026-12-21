@@ -16,7 +16,6 @@ type blockingRunner struct {
 	running   bool
 	release   chan struct{}
 	cancelled bool
-	backend   string
 }
 
 func newBlockingRunner() *blockingRunner { return &blockingRunner{release: make(chan struct{})} }
@@ -50,9 +49,7 @@ func (b *blockingRunner) CancelCurrent() bool {
 	close(b.release)
 	return true
 }
-func (b *blockingRunner) IsRunning() bool           { b.mu.Lock(); defer b.mu.Unlock(); return b.running }
-func (b *blockingRunner) SetBackend(n string) error { b.backend = n; return nil }
-func (b *blockingRunner) GetBackend() string        { return b.backend }
+func (b *blockingRunner) IsRunning() bool { b.mu.Lock(); defer b.mu.Unlock(); return b.running }
 
 func waitRunning(t *testing.T, r domain.AgentRunner) {
 	t.Helper()
@@ -124,30 +121,4 @@ func TestRunnerPoolCapsConcurrentTurns(t *testing.T) {
 		t.Errorf("expected ErrTooManyTurns, got %v", err)
 	}
 	close(made[0].release)
-}
-
-func TestRunnerPoolBackendSwitchReachesAllTopics(t *testing.T) {
-	var made []*blockingRunner
-	pool := NewRunnerPool(func() domain.AgentRunner {
-		b := newBlockingRunner()
-		made = append(made, b)
-		return b
-	}, 0)
-
-	pool.ForTopic("x")
-	if err := pool.SetBackend("copilot"); err != nil {
-		t.Fatal(err)
-	}
-	pool.ForTopic("y")
-	for i, m := range made {
-		if m.backend != "copilot" {
-			t.Errorf("runner %d has backend %q", i, m.backend)
-		}
-	}
-	if pool.GetBackend() != "copilot" {
-		t.Error("pool should report the new backend")
-	}
-	if err := pool.SetBackend("nope"); err == nil {
-		t.Error("unknown backend should fail")
-	}
 }

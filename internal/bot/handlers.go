@@ -262,7 +262,7 @@ func (h *Handler) buildMainMenu() (string, *tele.ReplyMarkup) {
 
 	currentWs := h.workspaceFor(h.session)
 
-	text := fmt.Sprintf(`🎮 <b>AGY-Gram Control Panel</b>
+	text := fmt.Sprintf(`🎮 <b>Agent-Gram Control Panel</b>
 
 • <b>Workspace:</b> <code>%s</code>
 • <b>Model:</b> <code>%s</code>
@@ -282,6 +282,7 @@ func (h *Handler) buildMainMenu() (string, *tele.ReplyMarkup) {
 
 	menu := &tele.ReplyMarkup{}
 
+	btnAgent := menu.Data("🧩 Agent", "agent_menu")
 	btnModel := menu.Data(fmt.Sprintf("🤖 Model: %s", currentModel), "model_menu")
 	btnEffort := menu.Data(fmt.Sprintf("🎯 Effort: %s", currentEffort), "effort_menu")
 	btnMode := menu.Data(fmt.Sprintf("🔄 Mode: %s", currentMode), "mode_menu")
@@ -295,6 +296,7 @@ func (h *Handler) buildMainMenu() (string, *tele.ReplyMarkup) {
 	btnStop := menu.Data("🛑 Stop Agent", "cmd_stop")
 
 	menu.Inline(
+		menu.Row(btnAgent),
 		menu.Row(btnModel, btnEffort),
 		menu.Row(btnMode, btnThinking),
 		menu.Row(btnSessions, btnWorkspace),
@@ -519,7 +521,7 @@ func (h *Handler) HandleStatus(c tele.Context) error {
 
 // HandleUsage fetches and renders Antigravity quota and usage limits.
 func (h *Handler) HandleUsage(c tele.Context) error {
-	msg, menu, err := h.buildUsageView()
+	msg, menu, err := h.buildUsageView(h.agentRunner(c))
 	if err != nil {
 		return c.Send(fmt.Sprintf("❌ Gagal mengambil status usage: %v", err))
 	}
@@ -529,18 +531,18 @@ func (h *Handler) HandleUsage(c tele.Context) error {
 // HandleUsageCallback handles the inline callback for refreshing / viewing quota usage.
 func (h *Handler) HandleUsageCallback(c tele.Context) error {
 	_ = c.Respond()
-	msg, menu, err := h.buildUsageView()
+	msg, menu, err := h.buildUsageView(h.agentRunner(c))
 	if err != nil {
 		return c.Send(fmt.Sprintf("❌ Gagal mengambil status usage: %v", err))
 	}
 	return safeEdit(c, msg, menu, tele.ModeHTML)
 }
 
-func (h *Handler) buildUsageView() (string, *tele.ReplyMarkup, error) {
+func (h *Handler) buildUsageView(runner domain.AgentRunner) (string, *tele.ReplyMarkup, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
-	quota, err := h.runner.GetUsage(ctx)
+	quota, err := runner.GetUsage(ctx)
 	if err != nil {
 		return "", nil, err
 	}
@@ -630,7 +632,7 @@ func (h *Handler) buildUsageView() (string, *tele.ReplyMarkup, error) {
 func (h *Handler) HandleMode(c tele.Context) error {
 	args := strings.TrimSpace(c.Message().Payload)
 	if args == "" {
-		text, menu := h.buildModeMenu()
+		text, menu := h.buildModeMenuFor(h.getSession(c))
 		return c.Send(text, menu, tele.ModeHTML)
 	}
 
@@ -639,7 +641,7 @@ func (h *Handler) HandleMode(c tele.Context) error {
 		return c.Send("❌ Mode tidak valid. Pilihan: <code>auto</code>, <code>plan</code>, <code>accept-edits</code>", tele.ModeHTML)
 	}
 
-	h.session.SetMode(args)
+	h.getSession(c).SetMode(args)
 	return c.Send(fmt.Sprintf("✅ Mode eksekusi diubah menjadi: <b>%s</b>", html.EscapeString(args)), tele.ModeHTML)
 }
 
@@ -647,14 +649,18 @@ func (h *Handler) HandleMode(c tele.Context) error {
 func (h *Handler) HandleSetModeCallback(c tele.Context) error {
 	_ = c.Respond()
 	if cb := c.Callback(); cb != nil && cb.Data != "" {
-		h.session.SetMode(cb.Data)
+		h.getSession(c).SetMode(cb.Data)
 	}
-	text, menu := h.buildModeMenu()
+	text, menu := h.buildModeMenuFor(h.getSession(c))
 	return safeEdit(c, text, menu, tele.ModeHTML)
 }
 
 func (h *Handler) buildModeMenu() (string, *tele.ReplyMarkup) {
-	currentMode := h.session.GetMode()
+	return h.buildModeMenuFor(h.session)
+}
+
+func (h *Handler) buildModeMenuFor(session domain.SessionManager) (string, *tele.ReplyMarkup) {
+	currentMode := session.GetMode()
 	if currentMode == "" {
 		currentMode = "auto"
 	}
@@ -1066,6 +1072,7 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 	var deniedActions []string
 
 	opts := domain.PromptOptions{
+		Agent:           h.agentName(c),
 		Prompt:          prompt,
 		ContinueSession: session.ShouldContinue(),
 		ConversationID:  session.GetConversationID(),

@@ -41,31 +41,33 @@ type mockSession struct {
 	effort string
 }
 
-func (s *mockSession) ShouldContinue() bool                  { return false }
-func (s *mockSession) SetContinue(bool)                      {}
-func (s *mockSession) GetConversationID() string             { return "" }
-func (s *mockSession) SetConversationID(string)              {}
-func (s *mockSession) GetWorkspace() string                  { return "" }
-func (s *mockSession) SetWorkspace(string)                   {}
-func (s *mockSession) GetLastUserID() int64                  { return 0 }
-func (s *mockSession) SetLastUserID(int64)                   {}
-func (s *mockSession) GetMode() string                       { return "auto" }
-func (s *mockSession) SetMode(string)                        {}
-func (s *mockSession) GetModel() string                      { return s.model }
-func (s *mockSession) SetModel(m string)                     { s.model = m }
-func (s *mockSession) GetEffort() string                     { return s.effort }
-func (s *mockSession) SetEffort(e string)                    { s.effort = e }
-func (s *mockSession) GetLanguage() string                   { return "id" }
-func (s *mockSession) SetLanguage(string)                    {}
-func (s *mockSession) IsThinkingEnabled() bool               { return false }
-func (s *mockSession) SetThinkingEnabled(bool)               {}
-func (s *mockSession) GetLastDeliveredStepIndex() int        { return 0 }
-func (s *mockSession) SetLastDeliveredStepIndex(int)         {}
-func (s *mockSession) Reset()                                {}
+func (s *mockSession) ShouldContinue() bool           { return false }
+func (s *mockSession) SetContinue(bool)               {}
+func (s *mockSession) GetConversationID() string      { return "" }
+func (s *mockSession) SetConversationID(string)       {}
+func (s *mockSession) GetWorkspace() string           { return "" }
+func (s *mockSession) SetWorkspace(string)            {}
+func (s *mockSession) GetLastUserID() int64           { return 0 }
+func (s *mockSession) SetLastUserID(int64)            {}
+func (s *mockSession) GetMode() string                { return "auto" }
+func (s *mockSession) SetMode(string)                 {}
+func (s *mockSession) GetModel() string               { return s.model }
+func (s *mockSession) SetModel(m string)              { s.model = m }
+func (s *mockSession) GetEffort() string              { return s.effort }
+func (s *mockSession) SetEffort(e string)             { s.effort = e }
+func (s *mockSession) GetLanguage() string            { return "id" }
+func (s *mockSession) SetLanguage(string)             {}
+func (s *mockSession) IsThinkingEnabled() bool        { return false }
+func (s *mockSession) SetThinkingEnabled(bool)        {}
+func (s *mockSession) GetLastDeliveredStepIndex() int { return 0 }
+func (s *mockSession) SetLastDeliveredStepIndex(int)  {}
+func (s *mockSession) Reset()                         {}
 func (s *mockSession) ListSessions(int) ([]domain.SessionRecord, error) {
 	return nil, nil
 }
-func (s *mockSession) SwitchSession(string) error            { return nil }
+func (s *mockSession) SwitchSession(string) error { return nil }
+func (s *mockSession) GetAgent() string           { return "" }
+func (s *mockSession) SetAgent(string)            {}
 func (s *mockSession) ForTopic(int64, int) domain.SessionManager {
 	return s
 }

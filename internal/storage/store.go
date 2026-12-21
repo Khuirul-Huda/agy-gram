@@ -40,6 +40,7 @@ type SessionState struct {
 	Model                  string    `json:"model"`
 	Effort                 string    `json:"effort"`
 	Language               string    `json:"language"`
+	Agent                  string    `json:"agent,omitempty"`
 	ThinkingEnabled        bool      `json:"thinking_enabled"`
 	LastUserID             int64     `json:"last_user_id"`
 	LastDeliveredStepIndex int       `json:"last_delivered_step_index"`

@@ -56,36 +56,12 @@ func main() {
 	if cfg.AgySkipPermissions {
 		slog.Warn("AGY_SKIP_PERMISSIONS is on: agy will run every tool without asking. Only the command guard stands in the way.")
 	}
-	newAgyRunner := func() *agent.Runner {
-		return agent.NewRunner(cfg.AgyBinPath, cfg.AgyWorkingDir, cfg.AgyTimeout,
-			agent.WithSkipPermissions(cfg.AgySkipPermissions),
-			agent.WithCommandGuard(guard, cfg.BlockRiskyCommands),
-		)
-	}
-	// With AGY_RUNNER=acp all topics share one "agy acp" process, each with its own session.
-	var agyACP *agent.ACPProcess
-	if cfg.AgyRunner == "acp" {
-		agyACP = agent.NewACPProcess(agent.ACPAgent{
-			Name: "agy", Title: "Antigravity", Command: cfg.AgyBinPath, Args: []string{"acp"}, StripProxy: true,
-		}, cfg.AgyWorkingDir)
-		defer agyACP.Close()
-		slog.Info("Driving agy over ACP (agy acp); permission prompts appear as Telegram buttons")
-	}
-	newAgyTopicRunner := func() domain.AgentRunner {
-		if agyACP == nil {
-			return newAgyRunner()
-		}
-		return agent.NewACPRunner(agyACP, cfg.AgyWorkingDir, cfg.AgyTimeout,
-			agent.WithACPGuard(guard, cfg.BlockRiskyCommands),
-			agent.WithPermissionTimeout(cfg.PermissionTimeout),
-			agent.WithFallback(newAgyRunner()), // agy usage and model list still come from the CLI
-		)
-	}
+	agents, factories, closeAgents := buildAgents(cfg, guard)
+	defer closeAgents()
 
-	// One runner per forum topic, so topics no longer wait on each other.
+	// One router per forum topic: each topic picks its agent and runs its own turns.
 	runner := agent.NewRunnerPool(func() domain.AgentRunner {
-		copilot := agent.NewCopilotRunner(cfg.CopilotBinPath, cfg.CopilotWorkingDir, cfg.AgyTimeout)
-		return agent.NewMultiRunner(newAgyTopicRunner(), copilot)
+		return agent.NewAgentRouter(agents, factories)
 	}, cfg.MaxConcurrentTurns)
 	session := agent.NewSession(cfg.AgyDefaultMode, cfg.AgyDefaultModel, cfg.VerboseThinking, store)
 	monitor := system.NewMonitor(runner)

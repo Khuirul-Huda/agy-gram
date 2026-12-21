@@ -13,6 +13,7 @@ type RunnerFactory func() domain.AgentRunner
 // RunnerPool keeps one runner per topic so a busy topic no longer blocks the
 // others, and caps how many turns run at the same time across all topics.
 //
+// A topic's runner is usually an AgentRouter, so each topic can use its own agent.
 // As a domain.AgentRunner itself it acts on the whole pool: Execute, usage and
 // model calls go to the default topic, IsRunning reports any running turn and
 // CancelCurrent stops every turn (used on shutdown).
@@ -22,7 +23,6 @@ type RunnerPool struct {
 
 	mu      sync.Mutex
 	runners map[string]*limitedRunner
-	backend string
 }
 
 // NewRunnerPool creates a pool. maxConcurrent <= 0 means no cap.
@@ -45,9 +45,6 @@ func (p *RunnerPool) ForTopic(key string) domain.AgentRunner {
 		return r
 	}
 	inner := p.factory()
-	if sw, ok := inner.(domain.BackendSwitcher); ok && p.backend != "" {
-		_ = sw.SetBackend(p.backend)
-	}
 	r := &limitedRunner{AgentRunner: inner, slots: p.slots}
 	p.runners[key] = r
 	return r
@@ -104,34 +101,6 @@ func (p *RunnerPool) IsRunning() bool {
 	return false
 }
 
-// SetBackend switches the backend for every topic, now and for topics created later.
-func (p *RunnerPool) SetBackend(name string) error {
-	if name != backendAgy && name != backendCopilot {
-		return errUnknownBackend
-	}
-	p.mu.Lock()
-	p.backend = name
-	p.mu.Unlock()
-	for _, r := range p.all() {
-		if sw, ok := r.AgentRunner.(domain.BackendSwitcher); ok {
-			if err := sw.SetBackend(name); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// GetBackend returns the backend the pool hands to its topics.
-func (p *RunnerPool) GetBackend() string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.backend != "" {
-		return p.backend
-	}
-	return backendAgy
-}
-
 // limitedRunner takes a pool slot for the length of each turn.
 type limitedRunner struct {
 	domain.AgentRunner
@@ -151,4 +120,21 @@ func (l *limitedRunner) Execute(ctx context.Context, opts domain.PromptOptions) 
 		}
 	}
 	return l.AgentRunner.Execute(ctx, opts)
+}
+
+// ForAgent passes through to a topic's AgentRouter (for model and usage calls;
+// turns still go through Execute so they take a slot).
+func (l *limitedRunner) ForAgent(name string) domain.AgentRunner {
+	if r, ok := l.AgentRunner.(domain.AgentRouter); ok {
+		return r.ForAgent(name)
+	}
+	return l.AgentRunner
+}
+
+// Agents passes through to a topic's AgentRouter; nil when the topic has a single runner.
+func (l *limitedRunner) Agents() []domain.AgentInfo {
+	if r, ok := l.AgentRunner.(domain.AgentRouter); ok {
+		return r.Agents()
+	}
+	return nil
 }

@@ -26,6 +26,8 @@ type ToolEvent struct {
 
 // PromptOptions holds options for sending a prompt to Antigravity CLI.
 type PromptOptions struct {
+	// Agent names the agent that runs the turn ("" = default agent).
+	Agent           string
 	Prompt          string
 	ContinueSession bool
 	ConversationID  string
@@ -152,10 +154,20 @@ type TopicRunners interface {
 	ForTopic(key string) AgentRunner
 }
 
-// BackendSwitcher allows switching between agent backend implementations at runtime.
-type BackendSwitcher interface {
-	SetBackend(name string) error
-	GetBackend() string
+// AgentInfo describes an agent a topic can talk to.
+type AgentInfo struct {
+	Name  string
+	Title string
+}
+
+// AgentRouter is a topic's runner when several agents are configured: it routes
+// each turn to the agent named in PromptOptions.Agent.
+type AgentRouter interface {
+	AgentRunner
+	// ForAgent returns the runner of one agent ("" = default).
+	ForAgent(name string) AgentRunner
+	// Agents lists the configured agents, default first.
+	Agents() []AgentInfo
 }
 
 // SessionManager manages conversation state, workspaces, and active agent configuration.
@@ -174,6 +186,8 @@ type SessionManager interface {
 	SetModel(model string)
 	GetEffort() string
 	SetEffort(effort string)
+	GetAgent() string
+	SetAgent(name string)
 	GetLanguage() string
 	SetLanguage(lang string)
 	IsThinkingEnabled() bool

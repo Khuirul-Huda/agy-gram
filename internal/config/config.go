@@ -14,8 +14,10 @@ import (
 
 // Config holds all application configurations.
 type Config struct {
-	TelegramBotToken  string
-	TelegramProxy     string
+	TelegramBotToken string
+	TelegramProxy    string
+	// TelegramAPIURL points the bot at a self-hosted Bot API server (default: api.telegram.org).
+	TelegramAPIURL    string
 	AllowedUserIDs    map[int64]struct{}
 	AgyBinPath        string
 	AgyWorkingDir     string
@@ -47,6 +49,25 @@ type Config struct {
 	AgyRunner string
 	// PermissionTimeout is how long an ACP permission prompt waits before it denies.
 	PermissionTimeout time.Duration
+
+	// Agents are the agents topics can choose with /agent, default first (AGENTS).
+	Agents []AgentConfig
+	// DeepSeek settings for the "deepseek" agent (Claude Code on DeepSeek's API).
+	DeepSeekAPIKey     string
+	DeepSeekModel      string
+	DeepSeekSmallModel string
+	DeepSeekBaseURL    string
+}
+
+// AgentConfig holds the per-agent overrides from AGENT_<NAME>_* variables.
+// Empty fields keep the preset's value.
+type AgentConfig struct {
+	Name    string
+	Title   string
+	Command string
+	Args    []string
+	Env     []string
+	HasArgs bool // AGENT_<NAME>_ARGS was set (possibly empty)
 }
 
 // Workspace is a named working directory offered in the workspace menu.
@@ -123,12 +144,18 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("invalid PERMISSION_TIMEOUT_SECONDS %q", os.Getenv("PERMISSION_TIMEOUT_SECONDS"))
 	}
 
+	agents, err := parseAgents(getEnvOrDefault("AGENTS", "agy,copilot-print"), os.Getenv("DEFAULT_AGENT"), os.Getenv)
+	if err != nil {
+		return nil, err
+	}
+
 	copilotBinPath := getEnvOrDefault("COPILOT_BIN_PATH", "copilot")
 	copilotWorkingDir := getEnvOrDefault("COPILOT_WORKING_DIR", agyWorkingDir)
 
 	return &Config{
 		TelegramBotToken:  token,
 		TelegramProxy:     telegramProxy,
+		TelegramAPIURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("TELEGRAM_API_URL")), "/"),
 		AllowedUserIDs:    allowedUserIDs,
 		AgyBinPath:        agyBinPath,
 		AgyWorkingDir:     agyWorkingDir,
@@ -150,6 +177,12 @@ func Load() (*Config, error) {
 		MaxConcurrentTurns: maxTurns,
 		AgyRunner:          agyRunnerMode,
 		PermissionTimeout:  time.Duration(permSeconds) * time.Second,
+
+		Agents:             agents,
+		DeepSeekAPIKey:     strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")),
+		DeepSeekModel:      strings.TrimSpace(os.Getenv("DEEPSEEK_MODEL")),
+		DeepSeekSmallModel: strings.TrimSpace(os.Getenv("DEEPSEEK_SMALL_MODEL")),
+		DeepSeekBaseURL:    strings.TrimSpace(os.Getenv("DEEPSEEK_BASE_URL")),
 	}, nil
 }
 
@@ -229,4 +262,73 @@ func splitList(raw string) []string {
 		}
 	}
 	return out
+}
+
+// KnownAgents are the agent names with built-in presets.
+var KnownAgents = map[string]bool{
+	"agy": true, "claude": true, "codex": true, "opencode": true, "deepseek": true,
+	"gemini": true, "copilot": true, "copilot-print": true,
+}
+
+// parseAgents reads AGENTS=a,b,c plus AGENT_<NAME>_COMMAND, _ARGS, _ENV (KEY=VALUE
+// pairs separated by ";") and _TITLE. An agent without a preset needs a COMMAND.
+func parseAgents(list, defaultAgent string, getenv func(string) string) ([]AgentConfig, error) {
+	var out []AgentConfig
+	seen := map[string]bool{}
+	for _, name := range splitList(list) {
+		name = strings.ToLower(name)
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		key := "AGENT_" + strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(name)) + "_"
+		ac := AgentConfig{
+			Name:    name,
+			Title:   strings.TrimSpace(getenv(key + "TITLE")),
+			Command: strings.TrimSpace(getenv(key + "COMMAND")),
+		}
+		if raw, ok := lookup(getenv, key+"ARGS"); ok {
+			ac.HasArgs = true
+			ac.Args = strings.Fields(raw)
+		}
+		for _, kv := range strings.Split(getenv(key+"ENV"), ";") {
+			if kv = strings.TrimSpace(kv); kv != "" {
+				if !strings.Contains(kv, "=") {
+					return nil, fmt.Errorf("invalid %sENV entry %q: use KEY=VALUE", key, kv)
+				}
+				ac.Env = append(ac.Env, kv)
+			}
+		}
+		if !KnownAgents[name] && ac.Command == "" {
+			return nil, fmt.Errorf("agent %q has no preset: set %sCOMMAND (and %sARGS) to the command that starts its ACP server", name, key, key)
+		}
+		out = append(out, ac)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("AGENTS lists no agent")
+	}
+	if d := strings.ToLower(strings.TrimSpace(defaultAgent)); d != "" {
+		idx := -1
+		for i, a := range out {
+			if a.Name == d {
+				idx = i
+			}
+		}
+		if idx < 0 {
+			return nil, fmt.Errorf("DEFAULT_AGENT %q is not in AGENTS", d)
+		}
+		out[0], out[idx] = out[idx], out[0]
+	}
+	return out, nil
+}
+
+func lookup(getenv func(string) string, key string) (string, bool) {
+	if getenv == nil {
+		return "", false
+	}
+	if v, ok := os.LookupEnv(key); ok {
+		return v, true
+	}
+	v := getenv(key)
+	return v, v != ""
 }

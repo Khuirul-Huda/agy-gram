@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestLoadSafetyDefaults(t *testing.T) {
 	t.Setenv("TELEGRAM_BOT_TOKEN", "x")
@@ -69,5 +72,63 @@ func TestLoadProtectedPathsAndRestart(t *testing.T) {
 	}
 	if cfg.RestartCommand != "pm2 restart agy-gram" {
 		t.Errorf("unexpected default restart command %q", cfg.RestartCommand)
+	}
+}
+
+func TestParseAgents(t *testing.T) {
+	env := map[string]string{
+		"AGENT_CLAUDE_ENV":         "FOO=1; BAR=two",
+		"AGENT_MYBOT_COMMAND":      "/opt/mybot",
+		"AGENT_MYBOT_ARGS":         "--acp --fast",
+		"AGENT_MYBOT_TITLE":        "My Bot",
+		"AGENT_COPILOT_PRINT_ARGS": "",
+	}
+	get := func(k string) string { return env[k] }
+
+	agents, err := parseAgents("claude, codex,mybot,claude", "codex", get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(agents) != 3 || agents[0].Name != "codex" {
+		t.Fatalf("expected codex first and duplicates dropped, got %+v", agents)
+	}
+	for _, a := range agents {
+		switch a.Name {
+		case "claude":
+			if len(a.Env) != 2 || a.Env[1] != "BAR=two" {
+				t.Errorf("claude env %v", a.Env)
+			}
+		case "mybot":
+			if a.Command != "/opt/mybot" || len(a.Args) != 2 || a.Title != "My Bot" || !a.HasArgs {
+				t.Errorf("mybot %+v", a)
+			}
+		}
+	}
+
+	if _, err := parseAgents("unknownbot", "", get); err == nil || !strings.Contains(err.Error(), "AGENT_UNKNOWNBOT_COMMAND") {
+		t.Errorf("an agent without preset or command must fail clearly, got %v", err)
+	}
+	if _, err := parseAgents("claude", "codex", get); err == nil {
+		t.Error("DEFAULT_AGENT must be one of AGENTS")
+	}
+	if _, err := parseAgents("claude", "", func(k string) string {
+		if k == "AGENT_CLAUDE_ENV" {
+			return "novalue"
+		}
+		return ""
+	}); err == nil {
+		t.Error("an ENV entry without = must fail")
+	}
+}
+
+func TestLoadDefaultAgentsKeepOldBehaviour(t *testing.T) {
+	t.Setenv("TELEGRAM_BOT_TOKEN", "x")
+	t.Setenv("AGENTS", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Agents) != 2 || cfg.Agents[0].Name != "agy" || cfg.Agents[1].Name != "copilot-print" {
+		t.Errorf("default agents should match the old agy/copilot switch, got %+v", cfg.Agents)
 	}
 }
