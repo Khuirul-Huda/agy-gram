@@ -26,12 +26,12 @@ func TestBoltStore_SaveAndLoad(t *testing.T) {
 
 	// Save session
 	testState := SessionState{
-		ConversationID:  "conv-12345",
-		ContinueSession: true,
-		Mode:            "plan",
-		Model:           "gemini-2.5-pro",
-		Effort:          "high",
-		Language:        "id",
+		ConversationID:         "conv-12345",
+		ContinueSession:        true,
+		Mode:                   "plan",
+		Model:                  "gemini-2.5-pro",
+		Effort:                 "high",
+		Language:               "id",
 		ThinkingEnabled:        true,
 		LastUserID:             987654321,
 		LastDeliveredStepIndex: 123,

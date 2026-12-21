@@ -211,7 +211,6 @@ func TestMarkdownToTelegramHTML_WithTable(t *testing.T) {
 	}
 }
 
-
 func TestSplitMessageKeepsUTF8Valid(t *testing.T) {
 	text := strings.Repeat("Halo dunia 👋🏽 ini teks panjang tanpa baris baru ", 400)
 	chunks := SplitMessage(text)
