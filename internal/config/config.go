@@ -43,6 +43,10 @@ type Config struct {
 	RestartCommand string
 	// MaxConcurrentTurns caps how many topics can run a turn at once (default 2, 0 = no cap).
 	MaxConcurrentTurns int
+	// AgyRunner picks how agy is driven: "print" (agy -p, default) or "acp" (agy acp).
+	AgyRunner string
+	// PermissionTimeout is how long an ACP permission prompt waits before it denies.
+	PermissionTimeout time.Duration
 }
 
 // Workspace is a named working directory offered in the workspace menu.
@@ -110,6 +114,15 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("invalid MAX_CONCURRENT_TURNS %q: use a whole number, 0 for no cap", os.Getenv("MAX_CONCURRENT_TURNS"))
 	}
 
+	agyRunnerMode := strings.ToLower(getEnvOrDefault("AGY_RUNNER", "print"))
+	if agyRunnerMode != "print" && agyRunnerMode != "acp" {
+		return nil, fmt.Errorf("invalid AGY_RUNNER %q: use print or acp", agyRunnerMode)
+	}
+	permSeconds, err := strconv.Atoi(getEnvOrDefault("PERMISSION_TIMEOUT_SECONDS", "300"))
+	if err != nil || permSeconds <= 0 {
+		return nil, fmt.Errorf("invalid PERMISSION_TIMEOUT_SECONDS %q", os.Getenv("PERMISSION_TIMEOUT_SECONDS"))
+	}
+
 	copilotBinPath := getEnvOrDefault("COPILOT_BIN_PATH", "copilot")
 	copilotWorkingDir := getEnvOrDefault("COPILOT_WORKING_DIR", agyWorkingDir)
 
@@ -135,6 +148,8 @@ func Load() (*Config, error) {
 		RestartCommand: getEnvOrDefault("RESTART_COMMAND", "pm2 restart agy-gram"),
 
 		MaxConcurrentTurns: maxTurns,
+		AgyRunner:          agyRunnerMode,
+		PermissionTimeout:  time.Duration(permSeconds) * time.Second,
 	}, nil
 }
 

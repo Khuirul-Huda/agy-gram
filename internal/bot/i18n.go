@@ -185,3 +185,24 @@ func msgTooManyTurns(lang string) string {
 	}
 	return "⏳ <b>Topik lain sedang menjalankan jumlah giliran maksimum.</b>\nCoba lagi setelah salah satunya selesai, atau naikkan <code>MAX_CONCURRENT_TURNS</code>."
 }
+
+func msgPermissionChosen(lang, option string) string {
+	if lang == "en" {
+		return "➡️ You chose: <b>" + html.EscapeString(option) + "</b>"
+	}
+	return "➡️ Pilihanmu: <b>" + html.EscapeString(option) + "</b>"
+}
+
+func msgPermissionDenied(lang string) string {
+	if lang == "en" {
+		return "⛔ Denied."
+	}
+	return "⛔ Ditolak."
+}
+
+func msgPermissionTimedOut(lang string) string {
+	if lang == "en" {
+		return "⌛ No answer in time, so it was denied."
+	}
+	return "⌛ Tidak dijawab tepat waktu, jadi ditolak."
+}

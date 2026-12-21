@@ -103,7 +103,7 @@ func CheckAndNotifyRestart(b *tele.Bot, session domain.SessionManager, cfg *conf
 							firstChunkHTML := "📬 <b>Balasan dari AGY (sebelum restart):</b>\n\n" + MarkdownToTelegramHTML(chunks[0])
 							_, _ = safeEditMessage(b, msg, firstChunkHTML, tele.ModeHTML)
 							for i := 1; i < len(chunks); i++ {
-								_, _ = b.Send(&tele.Chat{ID: activeTurn.ChatID}, MarkdownToTelegramHTML(chunks[i]), tele.ModeHTML)
+								_, _ = b.Send(&tele.Chat{ID: activeTurn.ChatID}, MarkdownToTelegramHTML(chunks[i]), withThread(activeTurn.ThreadID, tele.ModeHTML)...)
 							}
 						}
 						topicSession.SetLastDeliveredStepIndex(resp.StepIndex)
@@ -174,6 +174,7 @@ type Handler struct {
 	monitor     domain.MetricsCollector
 	store       *storage.BoltStore
 	choiceCache sync.Map
+	permissions sync.Map // pending permission prompts, by short key
 	settings    Settings
 }
 
@@ -1033,7 +1034,7 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 	}
 
 	// 1. Fast ACK: Send immediate reply to acknowledge receipt
-	ackMsg, _ := c.Bot().Send(c.Recipient(), msgFastAck(lang), tele.ModeHTML)
+	ackMsg, _ := c.Bot().Send(c.Recipient(), msgFastAck(lang), withThread(topicThread(c), tele.ModeHTML)...)
 	tracker := newLiveTracker(c.Bot(), c.Recipient(), ackMsg, lang)
 
 	// Journal in-flight active turn in embedded bolt store to recover if service restarts mid-stream
@@ -1081,6 +1082,9 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 		},
 		OnRiskyCommand: func(cmd, reason string) {
 			h.notifyRiskyCommand(c, cmd, reason, lang)
+		},
+		OnPermission: func(ctx context.Context, req domain.PermissionRequest) string {
+			return h.askPermission(ctx, c, lang, req)
 		},
 		OnDeniedActions: func(actions []string) {
 			deniedActions = append(deniedActions, actions...)

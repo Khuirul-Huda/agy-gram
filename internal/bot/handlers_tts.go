@@ -67,6 +67,7 @@ func (h *Handler) HandleVoiceTTSCallback(c tele.Context) error {
 
 	bot := c.Bot()
 	recipient := c.Recipient()
+	thread := topicThread(c)
 
 	// Immediate visual feedback on the button to prevent duplicate clicks
 	updateTTSButtonState(bot, msg, labels.rendering, "voice_loading")
@@ -81,7 +82,7 @@ func (h *Handler) HandleVoiceTTSCallback(c tele.Context) error {
 		synth := tts.NewSynthesizerAt(h.settings.EdgeTTSBin)
 		if !synth.IsAvailable() {
 			updateTTSButtonState(bot, msg, labels.initial, "voice_tts")
-			_, _ = bot.Send(recipient, "❌ Layanan Edge-TTS belum tersedia di server.")
+			_, _ = bot.Send(recipient, "❌ Layanan Edge-TTS belum tersedia di server.", withThread(thread)...)
 			return
 		}
 
@@ -91,7 +92,7 @@ func (h *Handler) HandleVoiceTTSCallback(c tele.Context) error {
 
 		if err != nil {
 			updateTTSButtonState(bot, msg, labels.initial, "voice_tts")
-			_, _ = bot.Send(recipient, fmt.Sprintf("❌ Gagal membuat suara: %v", err))
+			_, _ = bot.Send(recipient, fmt.Sprintf("❌ Gagal membuat suara: %v", err), withThread(thread)...)
 			return
 		}
 		defer os.Remove(voicePath)
@@ -110,10 +111,10 @@ func (h *Handler) HandleVoiceTTSCallback(c tele.Context) error {
 			Caption: caption,
 		}
 
-		_, err = bot.Send(recipient, voice, tele.ModeHTML)
+		_, err = bot.Send(recipient, voice, withThread(thread, tele.ModeHTML)...)
 		if err != nil {
 			updateTTSButtonState(bot, msg, labels.initial, "voice_tts")
-			_, _ = bot.Send(recipient, fmt.Sprintf("❌ Gagal mengirim audio: %v", err))
+			_, _ = bot.Send(recipient, fmt.Sprintf("❌ Gagal mengirim audio: %v", err), withThread(thread)...)
 			return
 		}
 

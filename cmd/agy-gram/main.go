@@ -62,10 +62,30 @@ func main() {
 			agent.WithCommandGuard(guard, cfg.BlockRiskyCommands),
 		)
 	}
+	// With AGY_RUNNER=acp all topics share one "agy acp" process, each with its own session.
+	var agyACP *agent.ACPProcess
+	if cfg.AgyRunner == "acp" {
+		agyACP = agent.NewACPProcess(agent.ACPAgent{
+			Name: "agy", Title: "Antigravity", Command: cfg.AgyBinPath, Args: []string{"acp"}, StripProxy: true,
+		}, cfg.AgyWorkingDir)
+		defer agyACP.Close()
+		slog.Info("Driving agy over ACP (agy acp); permission prompts appear as Telegram buttons")
+	}
+	newAgyTopicRunner := func() domain.AgentRunner {
+		if agyACP == nil {
+			return newAgyRunner()
+		}
+		return agent.NewACPRunner(agyACP, cfg.AgyWorkingDir, cfg.AgyTimeout,
+			agent.WithACPGuard(guard, cfg.BlockRiskyCommands),
+			agent.WithPermissionTimeout(cfg.PermissionTimeout),
+			agent.WithFallback(newAgyRunner()), // agy usage and model list still come from the CLI
+		)
+	}
+
 	// One runner per forum topic, so topics no longer wait on each other.
 	runner := agent.NewRunnerPool(func() domain.AgentRunner {
 		copilot := agent.NewCopilotRunner(cfg.CopilotBinPath, cfg.CopilotWorkingDir, cfg.AgyTimeout)
-		return agent.NewMultiRunner(newAgyRunner(), copilot)
+		return agent.NewMultiRunner(newAgyTopicRunner(), copilot)
 	}, cfg.MaxConcurrentTurns)
 	session := agent.NewSession(cfg.AgyDefaultMode, cfg.AgyDefaultModel, cfg.VerboseThinking, store)
 	monitor := system.NewMonitor(runner)

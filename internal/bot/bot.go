@@ -153,6 +153,9 @@ func (b *Bot) registerMiddlewares() {
 			return next(c)
 		}
 	})
+
+	// Answer forum-topic messages inside their topic.
+	b.teleBot.Use(keepTopic)
 }
 
 func (b *Bot) registerRoutes() {
@@ -218,6 +221,7 @@ func (b *Bot) registerRoutes() {
 	b.teleBot.Handle(&tele.Btn{Unique: "git_undo"}, b.handler.HandleGitUndoCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "git_undo_confirm"}, b.handler.HandleGitUndoConfirmCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "git_push"}, b.handler.HandleGitPushCallback)
+	b.teleBot.Handle(&tele.Btn{Unique: "perm"}, b.handler.HandlePermissionCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "voice_tts"}, b.handler.HandleVoiceTTSCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "agent_set"}, b.handler.HandleSetAgentCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "voice_loading"}, func(c tele.Context) error {
