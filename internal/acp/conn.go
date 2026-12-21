@@ -44,11 +44,12 @@ type rpcReply struct {
 
 // Options describe how to start an agent.
 type Options struct {
-	Command    string
-	Args       []string
-	Env        []string // full environment; nil inherits the bot's
-	Dir        string
-	ClientName string
+	Command       string
+	Args          []string
+	Env           []string // full environment; nil inherits the bot's
+	Dir           string
+	ClientName    string
+	ClientVersion string // some agents (OpenCode) reject an initialize without it
 	// InitTimeout bounds the initialize handshake (default 60s).
 	InitTimeout time.Duration
 }
@@ -123,6 +124,10 @@ func Start(ctx context.Context, opts Options) (*Conn, error) {
 	if name == "" {
 		name = "agent-gram"
 	}
+	version := opts.ClientVersion
+	if version == "" {
+		version = "1.0.0"
+	}
 	params := map[string]interface{}{
 		"protocolVersion": ProtocolVersion,
 		// The bridge offers no file system or terminal of its own: agents use their own tools.
@@ -130,7 +135,7 @@ func Start(ctx context.Context, opts Options) (*Conn, error) {
 			"fs":       map[string]bool{"readTextFile": false, "writeTextFile": false},
 			"terminal": false,
 		},
-		"clientInfo": Implementation{Name: name, Title: name},
+		"clientInfo": Implementation{Name: name, Title: name, Version: version},
 	}
 	if err := c.Call(initCtx, "initialize", params, &c.Init); err != nil {
 		_ = c.Close()

@@ -114,6 +114,7 @@ type ACPRunner struct {
 	guard             domain.CommandChecker
 	blockRisky        bool
 	fallback          domain.AgentRunner // answers usage questions when set (agy print runner)
+	modeAliases       map[string]string  // bridge mode name -> agent mode id
 
 	mu      sync.Mutex
 	conn    *acp.Conn
@@ -143,6 +144,11 @@ func WithPermissionTimeout(d time.Duration) ACPRunnerOption {
 // WithFallback answers GetUsage (and models, when the agent lists none) from another runner.
 func WithFallback(f domain.AgentRunner) ACPRunnerOption {
 	return func(r *ACPRunner) { r.fallback = f }
+}
+
+// WithModeAliases maps bridge mode names (auto, accept-edits, plan) to the agent's mode ids.
+func WithModeAliases(aliases map[string]string) ACPRunnerOption {
+	return func(r *ACPRunner) { r.modeAliases = aliases }
 }
 
 // NewACPRunner creates a runner for one topic on a shared agent process.
@@ -313,7 +319,11 @@ func (r *ACPRunner) applySettings(ctx context.Context, conn *acp.Conn, setup *ac
 	r.mu.Unlock()
 
 	if opts.Mode != "" && opts.Mode != mode {
-		if id, ok := setup.MatchMode(opts.Mode); ok {
+		want := opts.Mode
+		if alias, ok := r.modeAliases[want]; ok {
+			want = alias
+		}
+		if id, ok := setup.MatchMode(want); ok {
 			if err := conn.SetMode(ctx, setup, id); err != nil {
 				slog.Warn("Agent refused mode change", "agent", r.proc.agent.Name, "mode", id, "error", err)
 			}
@@ -442,7 +452,8 @@ type acpTurn struct {
 	thought   strings.Builder
 	tools     map[string]*acp.ToolCall
 	emitted   map[string]bool
-	approved  map[string]bool
+	approved  map[string]bool // tool calls the user already decided on
+	asked     map[string]bool // tool calls (and commands) a permission request was made for
 	warned    map[string]bool
 	blocked   *domain.BlockedCommandError
 }
@@ -453,6 +464,7 @@ func newACPTurn(ctx context.Context, r *ACPRunner, opts domain.PromptOptions, ca
 		tools:    map[string]*acp.ToolCall{},
 		emitted:  map[string]bool{},
 		approved: map[string]bool{},
+		asked:    map[string]bool{},
 		warned:   map[string]bool{},
 	}
 }
@@ -534,7 +546,7 @@ func (t *acpTurn) onTool(u acp.SessionUpdate) {
 	t.mu.Unlock()
 
 	running := snapshot.Status == "in_progress" || snapshot.Status == "completed"
-	if snapshot.Kind == "execute" && running && !approved {
+	if snapshot.Kind == "execute" && running && !approved && t.ctx.Err() == nil {
 		if cmd := toolCommand(snapshot); cmd != "" && t.r.guard != nil {
 			if risky, reason := t.r.guard.Check(cmd); risky {
 				t.onRiskyRun(snapshot.ToolCallID, cmd, reason)
@@ -545,7 +557,12 @@ func (t *acpTurn) onTool(u acp.SessionUpdate) {
 	t.maybeEmit(snapshot)
 }
 
-// onRiskyRun handles a risky command the agent started without asking.
+// riskyGrace is how long a risky command marked as running may wait for its
+// permission request: some agents (Codex) report the call as in_progress
+// first and ask right after.
+var riskyGrace = 1500 * time.Millisecond
+
+// onRiskyRun handles a risky command the agent seems to run without asking.
 func (t *acpTurn) onRiskyRun(id, cmd, reason string) {
 	t.mu.Lock()
 	if t.warned[id] {
@@ -553,16 +570,33 @@ func (t *acpTurn) onRiskyRun(id, cmd, reason string) {
 		return
 	}
 	t.warned[id] = true
-	if t.r.blockRisky && t.blocked == nil {
-		t.blocked = &domain.BlockedCommandError{Command: cmd, Reason: reason}
+	t.mu.Unlock()
+
+	time.AfterFunc(riskyGrace, func() {
+		t.mu.Lock()
+		if t.decidedLocked(id, cmd) || t.ctx.Err() != nil {
+			t.mu.Unlock()
+			return
+		}
+		if !t.r.blockRisky {
+			t.mu.Unlock()
+			if t.opts.OnRiskyCommand != nil {
+				t.opts.OnRiskyCommand(cmd, reason)
+			}
+			return
+		}
+		if t.blocked == nil {
+			t.blocked = &domain.BlockedCommandError{Command: cmd, Reason: reason}
+		}
 		t.mu.Unlock()
 		t.cancel() // Execute sends session/cancel and returns the block
-		return
-	}
-	t.mu.Unlock()
-	if !t.r.blockRisky && t.opts.OnRiskyCommand != nil {
-		t.opts.OnRiskyCommand(cmd, reason)
-	}
+	})
+}
+
+// decidedLocked reports whether the user was asked about this tool call (by id,
+// or by command when an agent uses another id in its request). Callers hold t.mu.
+func (t *acpTurn) decidedLocked(id, cmd string) bool {
+	return t.approved[id] || t.asked[id] || (cmd != "" && t.asked["cmd:"+cmd])
 }
 
 // maybeEmit reports a tool call to the live card once it has enough detail.
@@ -573,7 +607,15 @@ func (t *acpTurn) maybeEmit(tc acp.ToolCall) {
 	var ev domain.ToolEvent
 	switch tc.Kind {
 	case "execute":
-		cmd := toolCommand(tc)
+		cmd := inputCommand(tc)
+		if cmd == "" {
+			// Some agents send the command only in a later update; the title
+			// ("Terminal", or the command itself) is used once the call ends.
+			if tc.Status != "completed" && tc.Status != "failed" {
+				return
+			}
+			cmd = toolCommand(tc)
+		}
 		if cmd == "" {
 			return
 		}
@@ -668,6 +710,13 @@ func (t *acpTurn) OnPermission(connCtx context.Context, req acp.PermissionReques
 		return acp.PermissionOutcome{Cancelled: true}
 	}
 
+	t.mu.Lock()
+	t.asked[req.ToolCall.ToolCallID] = true
+	if cmd != "" {
+		t.asked["cmd:"+cmd] = true
+	}
+	t.mu.Unlock()
+
 	if t.opts.OnPermission == nil {
 		return deny()
 	}
@@ -679,13 +728,16 @@ func (t *acpTurn) OnPermission(connCtx context.Context, req acp.PermissionReques
 	defer stop()
 
 	chosen := t.opts.OnPermission(ctx, dreq)
+
+	// Once the user has decided, the guard leaves this tool call alone: an
+	// allowed command was approved on purpose, a denied one does not run (some
+	// agents still mark it in_progress or completed while declining it).
+	t.mu.Lock()
+	t.approved[req.ToolCall.ToolCallID] = true
+	t.mu.Unlock()
+
 	for _, o := range dreq.Options {
 		if o.ID == chosen && chosen != "" {
-			if o.IsAllow() {
-				t.mu.Lock()
-				t.approved[req.ToolCall.ToolCallID] = true
-				t.mu.Unlock()
-			}
 			return acp.PermissionOutcome{OptionID: o.ID}
 		}
 	}
@@ -695,8 +747,20 @@ func (t *acpTurn) OnPermission(connCtx context.Context, req acp.PermissionReques
 	return deny()
 }
 
-// toolCommand pulls a shell command out of a tool call's raw input or title.
+// toolCommand pulls a shell command out of a tool call's raw input or, for
+// execute calls, its title.
 func toolCommand(tc acp.ToolCall) string {
+	if cmd := inputCommand(tc); cmd != "" {
+		return cmd
+	}
+	if tc.Kind == "execute" {
+		return strings.TrimSpace(strings.Trim(tc.Title, "`"))
+	}
+	return ""
+}
+
+// inputCommand reads the command from a tool call's raw input only.
+func inputCommand(tc acp.ToolCall) string {
 	if len(tc.RawInput) > 0 {
 		var in map[string]json.RawMessage
 		if json.Unmarshal(tc.RawInput, &in) == nil {
@@ -719,9 +783,6 @@ func toolCommand(tc acp.ToolCall) string {
 				}
 			}
 		}
-	}
-	if tc.Kind == "execute" {
-		return strings.TrimSpace(strings.Trim(tc.Title, "`"))
 	}
 	return ""
 }
