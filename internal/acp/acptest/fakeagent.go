@@ -8,6 +8,10 @@
 //	"ask"        asks permission to run "rm -rf build" and reports the choice
 //	"risky-auto" starts "rm -rf /tmp/x" without asking, then waits to be cancelled
 //	"slow"       waits until cancelled
+//	"stuck-risky" starts "rm -rf /tmp/y" without asking and ignores cancel
+//	"hang"       ignores cancel and never ends the turn
+//	"crash"      exits in the middle of the turn
+//	"garbage"    writes noise and malformed updates, then replies "survived"
 //	"status"     replies with the current mode and model
 //	anything     replies "you said: <prompt>"
 package acptest
@@ -76,6 +80,13 @@ func (a *fakeAgent) send(v interface{}) {
 	a.outMu.Lock()
 	defer a.outMu.Unlock()
 	_ = a.out.Encode(v)
+}
+
+// write sends raw bytes, for malformed output.
+func (a *fakeAgent) write(b []byte) {
+	a.outMu.Lock()
+	defer a.outMu.Unlock()
+	_, _ = os.Stdout.Write(b)
 }
 
 func (a *fakeAgent) reply(id json.RawMessage, result interface{}) {
@@ -259,6 +270,30 @@ func (a *fakeAgent) prompt(id json.RawMessage, sid string, p map[string]interfac
 		a.chunk(sid, "agent_message_chunk", "greeting.")
 		done("end_turn")
 
+	case strings.Contains(text, "stuck-risky"):
+		a.update(sid, map[string]interface{}{
+			"sessionUpdate": "tool_call", "toolCallId": "t4", "title": "Run rm", "kind": "execute", "status": "in_progress",
+			"rawInput": map[string]string{"command": "rm -rf /tmp/y"},
+		})
+		select {} // ignores cancel; only killing the process ends it
+
+	case strings.Contains(text, "hang"):
+		select {}
+
+	case strings.Contains(text, "crash"):
+		a.chunk(sid, "agent_message_chunk", "about to crash")
+		os.Exit(2)
+
+	case strings.Contains(text, "garbage"):
+		a.write([]byte("this is not json\n"))
+		a.write([]byte("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":\"not an object\"}\n"))
+		a.update("some-other-session", map[string]interface{}{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": "LEAK"}})
+		a.update(sid, map[string]interface{}{"sessionUpdate": "tool_call_update"}) // no id
+		a.update(sid, map[string]interface{}{"sessionUpdate": "brand_new_update_kind", "x": 1})
+		a.update(sid, map[string]interface{}{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "image", "data": "AAAA"}})
+		a.chunk(sid, "agent_message_chunk", "survived")
+		done("end_turn")
+
 	case strings.Contains(text, "risky-auto"):
 		a.update(sid, map[string]interface{}{
 			"sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Run rm", "kind": "execute", "status": "in_progress",
@@ -266,6 +301,7 @@ func (a *fakeAgent) prompt(id json.RawMessage, sid string, p map[string]interfac
 		})
 		select {
 		case <-cancelled:
+			a.update(sid, map[string]interface{}{"sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "failed"})
 			done("cancelled")
 		case <-time.After(20 * time.Second):
 			a.chunk(sid, "agent_message_chunk", "deleted everything")

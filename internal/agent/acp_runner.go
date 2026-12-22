@@ -85,16 +85,32 @@ func (p *ACPProcess) Close() {
 func agentEnv(a ACPAgent) []string {
 	var env []string
 	for _, e := range os.Environ() {
-		upper := strings.ToUpper(e)
-		if strings.HasPrefix(upper, "TELEGRAM_BOT_TOKEN=") || strings.HasPrefix(upper, "TELEGRAM_PROXY=") {
+		if isBridgeSecret(strings.ToUpper(e)) {
 			continue
 		}
+		upper := strings.ToUpper(e)
 		if a.StripProxy && (strings.HasPrefix(upper, "HTTP_PROXY=") || strings.HasPrefix(upper, "HTTPS_PROXY=") || strings.HasPrefix(upper, "ALL_PROXY=")) {
 			continue
 		}
 		env = append(env, e)
 	}
 	return append(env, a.Env...)
+}
+
+// isBridgeSecret reports environment entries that belong to the bridge, not to
+// agents: the Telegram token and proxy, and keys the bridge hands to one agent
+// only (DEEPSEEK_API_KEY, AGENT_<NAME>_ENV).
+func isBridgeSecret(upperEntry string) bool {
+	name, _, _ := strings.Cut(upperEntry, "=")
+	switch {
+	case strings.HasPrefix(name, "TELEGRAM_"):
+		return true
+	case name == "DEEPSEEK_API_KEY":
+		return true
+	case strings.HasPrefix(name, "AGENT_") && strings.HasSuffix(name, "_ENV"):
+		return true
+	}
+	return false
 }
 
 func lastLine(s string) string {
@@ -213,9 +229,13 @@ func (r *ACPRunner) Execute(ctx context.Context, opts domain.PromptOptions) (str
 		res *acp.PromptResult
 		err error
 	}
+	// The prompt call outlives turnCtx so a cancelled turn can still end
+	// cleanly; promptCancel stops waiting for it once Execute returns.
+	promptCtx, promptCancel := context.WithCancel(context.Background())
+	defer promptCancel()
 	done := make(chan promptResult, 1)
 	go func() {
-		res, err := conn.Prompt(context.Background(), setup.SessionID, []acp.ContentBlock{{Type: "text", Text: opts.Prompt}})
+		res, err := conn.Prompt(promptCtx, setup.SessionID, []acp.ContentBlock{{Type: "text", Text: opts.Prompt}})
 		done <- promptResult{res, err}
 	}()
 
@@ -227,12 +247,20 @@ func (r *ACPRunner) Execute(ctx context.Context, opts domain.PromptOptions) (str
 		_ = conn.Cancel(setup.SessionID)
 		select {
 		case result = <-done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(cancelGrace):
 			result = promptResult{err: turnCtx.Err()}
 		}
 	}
 
 	if blocked := turn.blockedErr(); blocked != nil {
+		// session/cancel asks the agent to stop, but the command runs in the
+		// agent's own process tree. If it is still running, stop the agent
+		// (it starts again on the next turn).
+		if !turn.waitToolEnd(turn.blockedToolID(), blockStopWait) {
+			slog.Warn("Blocked command still running after cancel, stopping the agent",
+				"agent", r.proc.agent.Name, "command", blocked.Command)
+			r.proc.Close()
+		}
 		return "", blocked
 	}
 	if errors.Is(turnCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
@@ -456,6 +484,7 @@ type acpTurn struct {
 	asked     map[string]bool // tool calls (and commands) a permission request was made for
 	warned    map[string]bool
 	blocked   *domain.BlockedCommandError
+	blockedID string
 }
 
 func newACPTurn(ctx context.Context, r *ACPRunner, opts domain.PromptOptions, cancel context.CancelFunc) *acpTurn {
@@ -473,6 +502,33 @@ func (t *acpTurn) text() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.out.String()
+}
+
+// cancelGrace is how long a cancelled turn waits for the agent to end it.
+var cancelGrace = 10 * time.Second
+
+// blockStopWait is how long a blocked command may take to end after session/cancel.
+var blockStopWait = 3 * time.Second
+
+func (t *acpTurn) blockedToolID() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.blockedID
+}
+
+// waitToolEnd waits until a tool call is reported completed or failed.
+func (t *acpTurn) waitToolEnd(id string, wait time.Duration) bool {
+	deadline := time.Now().Add(wait)
+	for {
+		t.mu.Lock()
+		tc := t.tools[id]
+		ended := tc == nil || tc.Status == "completed" || tc.Status == "failed"
+		t.mu.Unlock()
+		if ended || time.Now().After(deadline) {
+			return ended
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func (t *acpTurn) blockedErr() *domain.BlockedCommandError {
@@ -587,6 +643,7 @@ func (t *acpTurn) onRiskyRun(id, cmd, reason string) {
 		}
 		if t.blocked == nil {
 			t.blocked = &domain.BlockedCommandError{Command: cmd, Reason: reason}
+			t.blockedID = id
 		}
 		t.mu.Unlock()
 		t.cancel() // Execute sends session/cancel and returns the block
