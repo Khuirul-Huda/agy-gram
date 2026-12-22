@@ -158,8 +158,10 @@ func (s *Session) ForTopic(chatID int64, threadID int) domain.SessionManager {
 	if scoped.store != nil {
 		scoped.load()
 	}
-	s.topicSessions.Store(key, scoped)
-	return scoped
+	// Two updates from a new topic can get here together: keep the first
+	// instance, or one of them would save to a copy nobody reads again.
+	actual, _ := s.topicSessions.LoadOrStore(key, scoped)
+	return actual.(domain.SessionManager)
 }
 
 // GetConversationID returns the active Antigravity CLI conversation ID.

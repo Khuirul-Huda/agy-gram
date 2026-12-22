@@ -133,3 +133,23 @@ func TestActiveTurnsPerTopic(t *testing.T) {
 		t.Fatalf("expected no active turns after clearing, got %+v", turns)
 	}
 }
+
+func TestStartActiveTurnKeepsTheRunningOne(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "start.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	first := ActiveTurn{ChatID: 1, ThreadID: 2, MessageID: 10, Prompt: "first"}
+	second := ActiveTurn{ChatID: 1, ThreadID: 2, MessageID: 11, Prompt: "second"}
+	if ok, err := store.StartActiveTurn(first); !ok || err != nil {
+		t.Fatalf("first turn should be journaled: %v %v", ok, err)
+	}
+	if ok, _ := store.StartActiveTurn(second); ok {
+		t.Fatal("a second message in the same topic must not replace the running turn's journal")
+	}
+	turns, _ := store.LoadActiveTurns()
+	if len(turns) != 1 || turns[0].MessageID != 10 {
+		t.Fatalf("got %+v", turns)
+	}
+}

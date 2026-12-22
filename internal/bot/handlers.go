@@ -1066,7 +1066,7 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 	// Journal in-flight active turn in embedded bolt store to recover if service restarts mid-stream
 	if h.store != nil && ackMsg != nil && c.Chat() != nil {
 		threadID := topicThread(c)
-		_ = h.store.SaveActiveTurn(storage.ActiveTurn{
+		started, _ := h.store.StartActiveTurn(storage.ActiveTurn{
 			ChatID:         c.Chat().ID,
 			ThreadID:       threadID,
 			MessageID:      ackMsg.ID,
@@ -1074,10 +1074,12 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 			Prompt:         prompt,
 			StartedAt:      time.Now(),
 		})
-		chatID := c.Chat().ID
-		defer func() {
-			_ = h.store.ClearActiveTurnFor(chatID, threadID)
-		}()
+		if started {
+			chatID := c.Chat().ID
+			defer func() {
+				_ = h.store.ClearActiveTurnFor(chatID, threadID)
+			}()
+		}
 	}
 
 	// 2. Start continuous periodic typing indicator ticker
@@ -1138,6 +1140,12 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 				cancelMsg = "🛑 Request cancelled."
 			}
 			return tracker.OverwriteError(c, cancelMsg)
+		}
+		if errors.Is(err, domain.ErrAgentBusy) {
+			if lang == "en" {
+				return tracker.OverwriteNotice(c, "⚠️ Agent is already processing a request. Use /stop to cancel it.")
+			}
+			return tracker.OverwriteNotice(c, "⚠️ Agent sedang memproses permintaan sebelumnya. Gunakan /stop jika ingin membatalkannya.")
 		}
 		if errors.Is(err, domain.ErrTooManyTurns) {
 			return tracker.OverwriteNotice(c, msgTooManyTurns(lang))
