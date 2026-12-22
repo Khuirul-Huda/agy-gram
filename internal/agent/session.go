@@ -404,6 +404,11 @@ func (s *Session) SwitchSession(convID string) error {
 	if st.Effort != "" {
 		s.effort = st.Effort
 	}
+	// A conversation belongs to the agent that holds it: switching to it must
+	// switch the agent too, or another agent would get its id.
+	if st.Agent != "" {
+		s.agent = st.Agent
+	}
 	s.saveLocked()
 
 	return nil
