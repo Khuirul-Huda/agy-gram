@@ -53,6 +53,9 @@ var (
 	reForkBomb       = regexp.MustCompile(`([a-z_:][a-z0-9_:]*)\s*\(\)\s*\{\s*([a-z_:][a-z0-9_:]*)\s*\|\s*([a-z_:][a-z0-9_:]*)\s*&`)
 	reBlockDevice    = regexp.MustCompile(`>\s*/dev/(sd|hd|vd|xvd|nvme|mmcblk|disk)`)
 	reInlineInterp   = regexp.MustCompile(`\b(python[0-9.]*|perl|ruby|node|php|deno|bun)\s+(-[a-z]+\s+)*(-c|-e|-r|--eval)\s`)
+	reDynamicProgram = regexp.MustCompile(`(^|[;&|]\s*)(\$\(|` + "`" + `)`)
+	reSQLClient      = regexp.MustCompile(`\b(psql|mysql|mariadb|sqlite3|sqlcmd|duckdb|clickhouse-client|mongosh)\b`)
+	reDestructiveSQL = regexp.MustCompile(`\b(drop\s+(database|table|schema)|truncate\s+table)\b`)
 	reDestructiveAPI = regexp.MustCompile(`rmtree|os\.remove|os\.unlink|os\.rmdir|removedirs|unlink|rmsync|rmdirsync|fs\.rm|os\.system|subprocess|child_process|execsync|spawnsync|popen|file\.delete|fileutils\.rm|system\(|exec\(|shutil`)
 )
 
@@ -76,6 +79,11 @@ func (g *CommandGuard) Check(cmd string) (bool, string) {
 		return true, "fork bomb"
 	case reBlockDevice.MatchString(norm):
 		return true, "writes to a raw disk device"
+	case reDynamicProgram.MatchString(norm):
+		// $(...) or `...` as the program hides what actually runs.
+		return true, "runs a command built at run time"
+	case reSQLClient.MatchString(norm) && reDestructiveSQL.MatchString(norm):
+		return true, "drops or truncates database tables"
 	}
 
 	// Inline interpreter code is checked on the whole string, because the code
@@ -261,7 +269,7 @@ func checkSegment(fields []string) (bool, string) {
 			return true, "recursive chown"
 		}
 	case prog == "git":
-		if hasArg(args, "push") && (hasArg(args, "--force", "--force-with-lease", "--mirror", "--delete") || hasShortFlag(args, "f")) {
+		if hasArg(args, "push") && (hasArg(args, "--force", "--force-with-lease", "--mirror", "--delete") || hasShortFlag(args, "f") || hasPlusRefspec(args)) {
 			return true, "git force push"
 		}
 		if hasArg(args, "reset") && hasArg(args, "--hard") {
@@ -269,6 +277,26 @@ func checkSegment(fields []string) (bool, string) {
 		}
 		if hasArg(args, "clean") && hasShortFlag(args, "fdx") {
 			return true, "git clean deletes untracked files"
+		}
+	case prog == "truncate":
+		return true, "truncate empties files"
+	case prog == "rsync":
+		for _, a := range args {
+			if strings.HasPrefix(a, "--delete") {
+				return true, "rsync --delete removes files at the destination"
+			}
+		}
+	case prog == "docker", prog == "podman":
+		if hasArg(args, "prune") || (hasArg(args, "volume") && hasArg(args, "rm")) {
+			return true, prog + " prune or volume removal"
+		}
+	case prog == "kubectl":
+		if hasArg(args, "delete") {
+			return true, "kubectl delete"
+		}
+	case prog == "helm":
+		if hasArg(args, "uninstall", "delete") {
+			return true, "helm uninstall"
 		}
 	case prog == "crontab":
 		if hasShortFlag(args, "r") {
@@ -284,4 +312,14 @@ func checkSegment(fields []string) (bool, string) {
 		return checkSegment(args)
 	}
 	return false, ""
+}
+
+// hasPlusRefspec reports a git push refspec like +main, which forces the update.
+func hasPlusRefspec(args []string) bool {
+	for _, a := range args {
+		if len(a) > 1 && a[0] == '+' {
+			return true
+		}
+	}
+	return false
 }
