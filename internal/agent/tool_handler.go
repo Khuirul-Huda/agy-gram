@@ -8,9 +8,10 @@ import (
 )
 
 // handleToolStep inspects an active tool step and dispatches to tool-specific handlers.
-func handleToolStep(step *streamStep, conversationID string, opts domain.PromptOptions) {
+// For run_command steps it returns the resolved command line, so the runner can check it.
+func handleToolStep(step *streamStep, conversationID string, opts domain.PromptOptions) string {
 	if step == nil || step.ToolInfo == nil {
-		return
+		return ""
 	}
 
 	params := step.ToolInfo.Parameters
@@ -20,7 +21,7 @@ func handleToolStep(step *streamStep, conversationID string, opts domain.PromptO
 
 	switch step.ToolName {
 	case "run_command":
-		handleRunCommand(step.ToolName, params, step.StepIndex, conversationID, opts)
+		return handleRunCommand(step.ToolName, params, step.StepIndex, conversationID, opts)
 	case "edit_file", "replace_file_content":
 		handleEditFile(step.ToolName, params, step.StepIndex, conversationID, opts)
 	case "write_file", "write_to_file":
@@ -30,9 +31,10 @@ func handleToolStep(step *streamStep, conversationID string, opts domain.PromptO
 	case "ask_question":
 		handleAskQuestion(step.ToolName, params, step.StepIndex, conversationID, opts)
 	}
+	return ""
 }
 
-func handleRunCommand(toolName string, params map[string]interface{}, stepIndex int, conversationID string, opts domain.PromptOptions) {
+func handleRunCommand(toolName string, params map[string]interface{}, stepIndex int, conversationID string, opts domain.PromptOptions) string {
 	cmdStr, _ := params["CommandLine"].(string)
 	summary, _ := params["toolSummary"].(string)
 
@@ -46,7 +48,7 @@ func handleRunCommand(toolName string, params map[string]interface{}, stepIndex 
 
 	cmdStr = strings.TrimSpace(cmdStr)
 	if cmdStr == "" {
-		return
+		return ""
 	}
 
 	if opts.OnCommand != nil {
@@ -61,6 +63,7 @@ func handleRunCommand(toolName string, params map[string]interface{}, stepIndex 
 			Detail:   summary,
 		})
 	}
+	return cmdStr
 }
 
 func handleEditFile(toolName string, params map[string]interface{}, stepIndex int, conversationID string, opts domain.PromptOptions) {

@@ -80,13 +80,19 @@ func CheckAndNotifyRestart(b *tele.Bot, session domain.SessionManager, cfg *conf
 	// 1. Check if there was an in-flight active turn that was interrupted by the restart
 	if len(store) > 0 && store[0] != nil {
 		sStore := store[0]
-		if activeTurn, tErr := sStore.LoadActiveTurn(); tErr == nil && activeTurn != nil {
-			slog.Info("Found interrupted active turn from prior execution", "chat_id", activeTurn.ChatID, "msg_id", activeTurn.MessageID)
+		activeTurns, _ := sStore.LoadActiveTurns()
+		for i := range activeTurns {
+			activeTurn := &activeTurns[i]
+			slog.Info("Found interrupted active turn from prior execution", "chat_id", activeTurn.ChatID, "thread_id", activeTurn.ThreadID, "msg_id", activeTurn.MessageID)
+			topicSession := session
+			if session != nil {
+				topicSession = session.ForTopic(activeTurn.ChatID, activeTurn.ThreadID)
+			}
 
 			var delivered bool
 			if activeTurn.ConversationID != "" {
 				if resp, rErr := agent.GetLatestAssistantResponse(activeTurn.ConversationID); rErr == nil && resp != nil {
-					lastDelivered := session.GetLastDeliveredStepIndex()
+					lastDelivered := topicSession.GetLastDeliveredStepIndex()
 					if resp.StepIndex > lastDelivered && strings.TrimSpace(resp.Content) != "" {
 						slog.Info("Interrupted turn had completed response in transcript, delivering to user", "step", resp.StepIndex)
 						msg := &tele.Message{ID: activeTurn.MessageID, Chat: &tele.Chat{ID: activeTurn.ChatID}}
@@ -97,10 +103,10 @@ func CheckAndNotifyRestart(b *tele.Bot, session domain.SessionManager, cfg *conf
 							firstChunkHTML := "📬 <b>Balasan dari AGY (sebelum restart):</b>\n\n" + MarkdownToTelegramHTML(chunks[0])
 							_, _ = safeEditMessage(b, msg, firstChunkHTML, tele.ModeHTML)
 							for i := 1; i < len(chunks); i++ {
-								_, _ = b.Send(&tele.Chat{ID: activeTurn.ChatID}, MarkdownToTelegramHTML(chunks[i]), tele.ModeHTML)
+								_, _ = b.Send(&tele.Chat{ID: activeTurn.ChatID}, MarkdownToTelegramHTML(chunks[i]), withThread(activeTurn.ThreadID, tele.ModeHTML)...)
 							}
 						}
-						session.SetLastDeliveredStepIndex(resp.StepIndex)
+						topicSession.SetLastDeliveredStepIndex(resp.StepIndex)
 						delivered = true
 					}
 				}
@@ -116,9 +122,8 @@ func CheckAndNotifyRestart(b *tele.Bot, session domain.SessionManager, cfg *conf
 				notice := fmt.Sprintf("⚠️ <b>Service telah direstart saat instruksi ini sedang diproses:</b>\n<i>\"%s\"</i>\n\nKonteks percakapan tetap tersimpan aman di server. Klik tombol di bawah untuk melanjutkan.", html.EscapeString(activeTurn.Prompt))
 				_, _ = safeEditMessage(b, targetMsg, notice, menu, tele.ModeHTML)
 			}
-
-			_ = sStore.ClearActiveTurn()
 		}
+		_ = sStore.ClearActiveTurn()
 	}
 
 	// 2. Fallback check if there was an undelivered response in transcript without active turn marker
@@ -169,6 +174,26 @@ type Handler struct {
 	monitor     domain.MetricsCollector
 	store       *storage.BoltStore
 	choiceCache sync.Map
+	permissions sync.Map // pending permission prompts, by short key
+	settings    Settings
+}
+
+// Settings holds the deployment-specific values the handlers need, so no
+// personal paths or commands live in code.
+type Settings struct {
+	// DefaultWorkspace is used when a session has no workspace yet.
+	DefaultWorkspace string
+	// Workspaces are offered as shortcuts in the workspace menu.
+	Workspaces []config.Workspace
+	// RestartCommand is run (via sh -c) by /restart.
+	RestartCommand string
+	// EdgeTTSBin is the edge-tts binary for voice replies; empty means PATH.
+	EdgeTTSBin string
+}
+
+// Configure applies deployment settings. Call it once before the bot starts.
+func (h *Handler) Configure(s Settings) {
+	h.settings = s
 }
 
 // NewHandler creates a new Handler instance with optional bolt store for recovery journaling.
@@ -235,10 +260,7 @@ func (h *Handler) buildMainMenu() (string, *tele.ReplyMarkup) {
 		}
 	}
 
-	currentWs := h.session.GetWorkspace()
-	if currentWs == "" {
-		currentWs = "/home/huda"
-	}
+	currentWs := h.workspaceFor(h.session)
 
 	text := fmt.Sprintf(`🎮 <b>AGY-Gram Control Panel</b>
 
@@ -297,7 +319,11 @@ func (h *Handler) HandleRestart(c tele.Context) error {
 	// Execute detached restart command after 1.5 second delay
 	go func() {
 		time.Sleep(1500 * time.Millisecond)
-		cmd := exec.Command("sh", "-c", "sleep 1 && pm2 restart agy-gram")
+		restart := h.settings.RestartCommand
+		if restart == "" {
+			restart = "pm2 restart agy-gram"
+		}
+		cmd := exec.Command("sh", "-c", "sleep 1 && "+restart)
 		_ = cmd.Start()
 	}()
 
@@ -382,12 +408,13 @@ func (h *Handler) HandleStatusCallback(c tele.Context) error {
 
 // HandleStopCallback terminates active agent.
 func (h *Handler) HandleStopCallback(c tele.Context) error {
-	if !h.runner.IsRunning() {
+	runner := h.runnerFor(c)
+	if !runner.IsRunning() {
 		_ = c.Respond(&tele.CallbackResponse{Text: "Tidak ada proses agent yang sedang berjalan."})
 		return nil
 	}
 
-	if h.runner.CancelCurrent() {
+	if runner.CancelCurrent() {
 		_ = c.Respond(&tele.CallbackResponse{Text: "Proses agent berhasil dihentikan."})
 		return c.Send("🛑 <b>Proses agent berhasil dihentikan paksa.</b>", tele.ModeHTML)
 	}
@@ -873,11 +900,12 @@ Jika diaktifkan (ON), log penalaran (thinking block) model AI akan dikirim secar
 
 // HandleCancel terminates the active agent process.
 func (h *Handler) HandleCancel(c tele.Context) error {
-	if !h.runner.IsRunning() {
+	runner := h.runnerFor(c)
+	if !runner.IsRunning() {
 		return c.Send("ℹ️ Tidak ada proses agent yang sedang berjalan.")
 	}
 
-	if h.runner.CancelCurrent() {
+	if runner.CancelCurrent() {
 		return c.Send("🛑 <b>Proses agent berhasil dihentikan paksa.</b>", tele.ModeHTML)
 	}
 
@@ -892,7 +920,7 @@ func (h *Handler) HandlePrompt(c tele.Context) error {
 	}
 
 	// Live Steering by default: if an execution is active, steer it dynamically
-	if h.runner.IsRunning() {
+	if h.runnerFor(c).IsRunning() {
 		return h.handleSteer(c, prompt)
 	}
 
@@ -910,15 +938,16 @@ func (h *Handler) handleSteer(c tele.Context, prompt string) error {
 	_ = c.Send(steerNotice, tele.ModeHTML)
 
 	// Cleanly abort the active process
-	h.runner.CancelCurrent()
+	runner := h.runnerFor(c)
+	runner.CancelCurrent()
 
 	// Wait up to 4s for previous process group to teardown cleanly
-	for i := 0; i < 20 && h.runner.IsRunning(); i++ {
+	for i := 0; i < 20 && runner.IsRunning(); i++ {
 		time.Sleep(200 * time.Millisecond)
 	}
 
-	if h.runner.IsRunning() {
-		h.runner.CancelCurrent()
+	if runner.IsRunning() {
+		runner.CancelCurrent()
 		time.Sleep(200 * time.Millisecond)
 	}
 
@@ -996,7 +1025,8 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 		session.SetLastUserID(sender.ID)
 	}
 
-	if h.runner.IsRunning() {
+	runner := h.runnerFor(c)
+	if runner.IsRunning() {
 		if lang == "en" {
 			return c.Send("⚠️ Agent is already processing a request. Use /stop to cancel it.")
 		}
@@ -1004,7 +1034,7 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 	}
 
 	// 1. Fast ACK: Send immediate reply to acknowledge receipt
-	ackMsg, _ := c.Bot().Send(c.Recipient(), msgFastAck(lang), tele.ModeHTML)
+	ackMsg, _ := c.Bot().Send(c.Recipient(), msgFastAck(lang), withThread(topicThread(c), tele.ModeHTML)...)
 	tracker := newLiveTracker(c.Bot(), c.Recipient(), ackMsg, lang)
 
 	// Journal in-flight active turn in embedded bolt store to recover if service restarts mid-stream
@@ -1021,8 +1051,9 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 			Prompt:         prompt,
 			StartedAt:      time.Now(),
 		})
+		chatID := c.Chat().ID
 		defer func() {
-			_ = h.store.ClearActiveTurn()
+			_ = h.store.ClearActiveTurnFor(chatID, threadID)
 		}()
 	}
 
@@ -1032,6 +1063,7 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 	defer close(stopTyping)
 
 	var questionOptions []string
+	var deniedActions []string
 
 	opts := domain.PromptOptions{
 		Prompt:          prompt,
@@ -1048,11 +1080,14 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 		OnToolEvent: func(event domain.ToolEvent) {
 			tracker.RecordTool(event)
 		},
-		OnCommand: func(cmd string) {
-			isRisky, pattern := agent.IsCommandRisky(cmd)
-			if isRisky {
-				h.notifyRiskyCommand(c, cmd, pattern, lang)
-			}
+		OnRiskyCommand: func(cmd, reason string) {
+			h.notifyRiskyCommand(c, cmd, reason, lang)
+		},
+		OnPermission: func(ctx context.Context, req domain.PermissionRequest) string {
+			return h.askPermission(ctx, c, lang, req)
+		},
+		OnDeniedActions: func(actions []string) {
+			deniedActions = append(deniedActions, actions...)
 		},
 		OnQuestion: func(question string, options []string, isMulti bool) {
 			questionOptions = options
@@ -1069,7 +1104,7 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 	}
 
 	startTime := time.Now()
-	output, err := h.runner.Execute(context.Background(), opts)
+	output, err := runner.Execute(context.Background(), opts)
 	elapsed := time.Since(startTime).Round(time.Millisecond)
 
 	if err != nil {
@@ -1079,6 +1114,13 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 				cancelMsg = "🛑 Request cancelled."
 			}
 			return tracker.OverwriteError(c, cancelMsg)
+		}
+		if errors.Is(err, domain.ErrTooManyTurns) {
+			return tracker.OverwriteNotice(c, msgTooManyTurns(lang))
+		}
+		var blocked *domain.BlockedCommandError
+		if errors.As(err, &blocked) {
+			return tracker.OverwriteNotice(c, msgCommandBlocked(lang, blocked.Command, blocked.Reason))
 		}
 		return tracker.OverwriteError(c, err.Error())
 	}
@@ -1091,6 +1133,9 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 	if len(buttons) == 0 && len(questionOptions) > 0 {
 		buttons = questionOptions
 	}
+	if len(deniedActions) > 0 {
+		cleanOutput = fmt.Sprintf("%s\n\n%s", cleanOutput, msgDeniedActions(lang, deniedActions))
+	}
 	cleanOutput = fmt.Sprintf("%s\n\n%s", cleanOutput, msgElapsedFooter(lang, elapsed))
 
 	menu := h.buildChoiceMenu(buttons)
@@ -1101,11 +1146,7 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 	}
 
 	// GitOps on-the-go: if uncommitted changes exist in workspace, attach GitOps buttons
-	ws := session.GetWorkspace()
-	if ws == "" {
-		ws = "/home/huda"
-	}
-	menu = h.attachGitOpsButtons(menu, ws, lang)
+	menu = h.attachGitOpsButtons(menu, h.workspaceFor(session), lang)
 
 	// Voice OUT: attach Edge-TTS audio playback button
 	menu = attachTTSButton(menu, lang)
@@ -1143,4 +1184,47 @@ func (h *Handler) HandleTurnResumeCallback(c tele.Context) error {
 	session := h.getSession(c)
 	session.SetContinue(true)
 	return h.executePrompt(c, "Lanjutkan instruksi sebelumnya yang sempat terhenti karena restart.")
+}
+
+// workspaceFor returns the session's workspace, or the configured default.
+func (h *Handler) workspaceFor(s domain.SessionManager) string {
+	if s != nil {
+		if ws := s.GetWorkspace(); ws != "" {
+			return ws
+		}
+	}
+	if h.settings.DefaultWorkspace != "" {
+		return h.settings.DefaultWorkspace
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return home
+	}
+	return "."
+}
+
+// topicKey identifies a forum topic the same way sessions do; "" is the main chat.
+func topicKey(c tele.Context) string {
+	if c == nil || c.Chat() == nil {
+		return ""
+	}
+	threadID := 0
+	if c.Message() != nil {
+		threadID = c.Message().ThreadID
+	}
+	if c.Callback() != nil && c.Callback().Message != nil {
+		threadID = c.Callback().Message.ThreadID
+	}
+	if threadID == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", c.Chat().ID, threadID)
+}
+
+// runnerFor returns the runner for the topic a message came from, so topics
+// run their turns side by side instead of waiting on one global runner.
+func (h *Handler) runnerFor(c tele.Context) domain.AgentRunner {
+	if tr, ok := h.runner.(domain.TopicRunners); ok {
+		return tr.ForTopic(topicKey(c))
+	}
+	return h.runner
 }

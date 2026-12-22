@@ -86,9 +86,7 @@ func (t *liveTracker) RecordThinking(thinking string) {
 	}
 
 	// Preserve fulltext thinking up to Telegram's maximum safe character limit
-	if len(cleanThinking) > maxTelegramThinkingLen {
-		cleanThinking = cleanThinking[:maxTelegramThinkingLen] + "\n...(dipotong karena batas pesan Telegram)..."
-	}
+	cleanThinking = truncateRunes(cleanThinking, maxTelegramThinkingLen, "\n...(dipotong karena batas pesan Telegram)...")
 
 	t.lastThinking = cleanThinking
 	t.maybeRenderLocked()
@@ -246,6 +244,18 @@ func (t *liveTracker) OverwriteError(c tele.Context, errMsg string) error {
 		return err
 	}
 	return c.Send(errHTML, tele.ModeHTML)
+}
+
+// OverwriteNotice replaces the live progress message with a ready-made HTML notice.
+func (t *liveTracker) OverwriteNotice(c tele.Context, noticeHTML string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.msg != nil {
+		_, err := safeEditMessage(t.bot, t.msg, noticeHTML, tele.ModeHTML)
+		return err
+	}
+	return c.Send(noticeHTML, tele.ModeHTML)
 }
 
 // safeEditMessage safely edits a Telegram message while ignoring harmless 'not modified' errors.

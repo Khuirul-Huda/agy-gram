@@ -9,10 +9,10 @@ import (
 type ToolKind string
 
 const (
-	ToolKindCommand ToolKind = "command"
-	ToolKindRead    ToolKind = "read"
-	ToolKindEdit    ToolKind = "edit"
-	ToolKindWrite   ToolKind = "write"
+	ToolKindCommand  ToolKind = "command"
+	ToolKindRead     ToolKind = "read"
+	ToolKindEdit     ToolKind = "edit"
+	ToolKindWrite    ToolKind = "write"
 	ToolKindQuestion ToolKind = "question"
 )
 
@@ -42,6 +42,47 @@ type PromptOptions struct {
 	OnTextDelta     func(delta string)
 	OnConversation  func(conversationID string)
 	OnQuestion      func(question string, options []string, isMulti bool)
+	// OnDeniedActions receives the actions agy refused to take without approval
+	// (reported by headless runs when --dangerously-skip-permissions is off).
+	OnDeniedActions func(actions []string)
+	// OnRiskyCommand is called when the command guard flags a command but is set to warn only.
+	OnRiskyCommand func(cmd, reason string)
+	// OnPermission asks the user to approve a tool call (ACP agents only). It
+	// blocks until the user answers or ctx ends, and returns the chosen option
+	// ID; "" means deny.
+	OnPermission func(ctx context.Context, req PermissionRequest) string
+}
+
+// PermissionOption is one answer to a permission request.
+// Kind is allow_once, allow_always, reject_once or reject_always.
+type PermissionOption struct {
+	ID   string
+	Name string
+	Kind string
+}
+
+// IsAllow reports whether choosing this option lets the tool run.
+func (o PermissionOption) IsAllow() bool {
+	return o.Kind == "allow_once" || o.Kind == "allow_always"
+}
+
+// PermissionRequest describes a tool call an agent wants to make.
+type PermissionRequest struct {
+	Agent      string
+	Title      string
+	ToolKind   string // execute, edit, delete, read, fetch, ...
+	Command    string // for execute
+	Paths      []string
+	Diff       string
+	Reason     string // why the agent escalated, when it says
+	Risky      bool   // the command guard flagged it
+	RiskReason string
+	Options    []PermissionOption
+}
+
+// CommandChecker decides whether a shell command is too risky to let run.
+type CommandChecker interface {
+	Check(cmd string) (risky bool, reason string)
 }
 
 // SystemStatus represents host hardware and resource utilization metrics.
@@ -56,13 +97,13 @@ type SystemStatus struct {
 
 // SessionRecord represents a saved session in history.
 type SessionRecord struct {
-	ConversationID  string
-	Title           string
-	Workspace       string
-	Mode            string
-	Model           string
-	Effort          string
-	UpdatedAt       time.Time
+	ConversationID string
+	Title          string
+	Workspace      string
+	Mode           string
+	Model          string
+	Effort         string
+	UpdatedAt      time.Time
 }
 
 // UsageBucket represents an individual quota limit window (e.g. 5-hour or weekly).
@@ -102,6 +143,13 @@ type AgentRunner interface {
 	RefreshAvailableModels(ctx context.Context) ([]ModelInfo, error)
 	CancelCurrent() bool
 	IsRunning() bool
+}
+
+// TopicRunners hands out one runner per chat topic, so topics can run turns
+// side by side. The key is the same "chatID:threadID" key sessions use; ""
+// is the default (non-topic) runner.
+type TopicRunners interface {
+	ForTopic(key string) AgentRunner
 }
 
 // BackendSwitcher allows switching between agent backend implementations at runtime.

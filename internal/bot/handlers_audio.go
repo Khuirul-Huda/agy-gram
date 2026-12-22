@@ -14,7 +14,6 @@ import (
 const (
 	defaultAudioExt      = ".mp3"
 	defaultVoiceExt      = ".oga"
-	defaultUploadsDir    = "/home/huda"
 	uploadDirectoryPerms = 0755
 )
 
@@ -41,7 +40,7 @@ func (h *Handler) HandleVoice(c tele.Context) error {
 	prompt := formatAudioPrompt(caption, destPath)
 
 	_ = c.Send(fmt.Sprintf("🎙️ Voice note diterima & disimpan di <code>%s</code>. Memproses...", destPath), tele.ModeHTML)
-	if h.runner.IsRunning() {
+	if h.runnerFor(c).IsRunning() {
 		return h.handleSteer(c, prompt)
 	}
 	return h.executePrompt(c, prompt)
@@ -72,7 +71,7 @@ func (h *Handler) HandleAudio(c tele.Context) error {
 	prompt := formatAudioPrompt(caption, destPath)
 
 	_ = c.Send(fmt.Sprintf("🎵 Audio diterima & disimpan di <code>%s</code>. Memproses...", destPath), tele.ModeHTML)
-	if h.runner.IsRunning() {
+	if h.runnerFor(c).IsRunning() {
 		return h.handleSteer(c, prompt)
 	}
 	return h.executePrompt(c, prompt)
@@ -80,13 +79,7 @@ func (h *Handler) HandleAudio(c tele.Context) error {
 
 // ensureUploadsDir creates and returns the uploads directory in the current active workspace.
 func (h *Handler) ensureUploadsDir(c tele.Context) (string, error) {
-	workspace := defaultUploadsDir
-	session := h.getSession(c)
-	if session != nil {
-		if current := session.GetWorkspace(); current != "" {
-			workspace = current
-		}
-	}
+	workspace := h.workspaceFor(h.getSession(c))
 
 	uploadDir := filepath.Join(workspace, "uploads")
 	if err := os.MkdirAll(uploadDir, uploadDirectoryPerms); err != nil {

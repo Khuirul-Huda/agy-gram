@@ -1,7 +1,6 @@
 package bot
 
 import (
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -82,7 +81,7 @@ func (b *Bot) registerBotCommands() {
 		{Text: "sessions", Description: "Pilih / beralih riwayat sesi percakapan"},
 		{Text: "workspace", Description: "Ganti target direktori kerja AGY"},
 		{Text: "diff", Description: "Lihat uncommitted git diff di workspace"},
-		{Text: "commit", Description: "Commit perubahan git (atau biarkan agy analisa)"},
+		{Text: "commit", Description: "Commit perubahan git (push lewat tombol terpisah)"},
 		{Text: "undo", Description: "Batalkan perubahan uncommitted git"},
 		{Text: "status", Description: "Cek hardware & status server"},
 		{Text: "usage", Description: "Cek kuota token & limit model AI"},
@@ -139,17 +138,24 @@ func (b *Bot) registerMiddlewares() {
 			}
 
 			if !b.cfg.IsUserAllowed(sender.ID) {
-				slog.Warn("Unauthorized access attempt",
+				// Drop silently: a reply would tell strangers the bot is live.
+				// The user ID is in the log, so the owner can add it to ALLOWED_USER_IDS.
+				slog.Warn("Unauthorized access attempt (ignored)",
 					"user_id", sender.ID,
 					"username", sender.Username,
-					"first_name", sender.FirstName,
 				)
-				return c.Send(fmt.Sprintf("⛔ *Akses Ditolak*\nUser ID Telegram Anda: `%d`\n\nSilakan daftarkan ID ini ke file `.env` di variabel `ALLOWED_USER_IDS`.", sender.ID), tele.ModeMarkdown)
+				if c.Callback() != nil {
+					_ = c.Respond()
+				}
+				return nil
 			}
 
 			return next(c)
 		}
 	})
+
+	// Answer forum-topic messages inside their topic.
+	b.teleBot.Use(keepTopic)
 }
 
 func (b *Bot) registerRoutes() {
@@ -213,6 +219,9 @@ func (b *Bot) registerRoutes() {
 	b.teleBot.Handle(&tele.Btn{Unique: "git_diff"}, b.handler.HandleGitDiffCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "git_commit"}, b.handler.HandleGitCommitCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "git_undo"}, b.handler.HandleGitUndoCallback)
+	b.teleBot.Handle(&tele.Btn{Unique: "git_undo_confirm"}, b.handler.HandleGitUndoConfirmCallback)
+	b.teleBot.Handle(&tele.Btn{Unique: "git_push"}, b.handler.HandleGitPushCallback)
+	b.teleBot.Handle(&tele.Btn{Unique: "perm"}, b.handler.HandlePermissionCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "voice_tts"}, b.handler.HandleVoiceTTSCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "agent_set"}, b.handler.HandleSetAgentCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "voice_loading"}, func(c tele.Context) error {

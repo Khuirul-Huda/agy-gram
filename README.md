@@ -147,6 +147,28 @@ Antigravity CLI
 
    # Optional outbound HTTP/HTTPS proxy for Telegram API (useful if Telegram is restricted)
    TELEGRAM_PROXY=
+
+   # --- Safety ---
+   # Pass --dangerously-skip-permissions to agy (default: false). Off: agy approves
+   # safe actions itself, refuses the rest, and the bot lists what it skipped.
+   AGY_SKIP_PERMISSIONS=false
+   # Risky commands (rm -rf, find -delete, curl | sh, mkfs, force push...): block or warn
+   AGY_RISKY_COMMANDS=block
+   # Paths no agent command may touch (comma-separated)
+   PROTECTED_PATHS=
+
+   # --- Runner ---
+   # print: agy -p per message (default). acp: one long-running "agy acp" with
+   # Allow/Deny buttons in Telegram for every permission prompt.
+   AGY_RUNNER=print
+   PERMISSION_TIMEOUT_SECONDS=300
+   # How many forum topics may run a turn at the same time (0 = no cap)
+   MAX_CONCURRENT_TURNS=2
+
+   # --- Machine-specific settings (nothing personal is hardcoded) ---
+   WORKSPACES=Home:/home/username,My App:/home/username/repo/my-app
+   RESTART_COMMAND=pm2 restart agy-gram
+   EDGE_TTS_BIN=
    ```
 
 > [!TIP]
@@ -195,9 +217,12 @@ pm2 save
 
 ## 🔒 Security Hardening
 
-1. **User Whitelist Enforcement:** Only User IDs configured in `ALLOWED_USER_IDS` can interact with the bot. Unauthorized messages receive a polite rejection and are logged.
-2. **Outbound-Only Polling:** Never opens inbound listening ports or exposes webhooks. Works cleanly behind NAT, dynamic IPs, and VPNs (Tailscale/WireGuard).
-3. **No Proxy Contamination:** AGY-Gram guarantees that any local proxy used for Telegram communication is never inherited by child `agy` agent executions.
+1. **User Whitelist Enforcement:** Only User IDs configured in `ALLOWED_USER_IDS` can interact with the bot. Messages from anyone else are ignored (no reply) and logged with their user ID.
+2. **agy's own permissions stay on:** `--dangerously-skip-permissions` is opt-in (`AGY_SKIP_PERMISSIONS`). With `AGY_RUNNER=acp`, every permission prompt becomes Allow/Deny buttons; unanswered prompts are denied.
+3. **Command guard:** commands such as `rm -rf`, `find -delete`, `curl | sh`, `mkfs`, `dd of=`, force pushes and anything touching `PROTECTED_PATHS` stop the turn (`AGY_RISKY_COMMANDS=block`). "Always allow" is never offered for them. The guard is a second line of defence, not a sandbox.
+4. **Git actions ask first:** `/undo` shows what would be deleted and asks; commit and push are separate buttons.
+5. **Outbound-Only Polling:** Never opens inbound listening ports or exposes webhooks. Works cleanly behind NAT, dynamic IPs, and VPNs (Tailscale/WireGuard).
+6. **No Proxy Contamination:** AGY-Gram guarantees that any local proxy used for Telegram communication is never inherited by child `agy` agent executions.
 
 ---
 

@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check formatting of changed Go files
+        run: |
+          git fetch --depth=1 origin "${{ github.base_ref || 'main' }}" || true
+          files=$(git diff --name-only --diff-filter=AM FETCH_HEAD -- '*.go' 2>/dev/null || true)
+          if [ -n "$files" ]; then
+            unformatted=$(gofmt -l $files)
+            if [ -n "$unformatted" ]; then echo "gofmt needed:"; echo "$unformatted"; exit 1; fi
+          fi
+      - run: go vet ./...
+      - run: go build ./...
+      - run: go test -race ./...

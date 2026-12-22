@@ -5,6 +5,7 @@ import (
 	"html"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 const maxMessageLength = 3800
@@ -39,9 +40,10 @@ func SplitMessage(text string) []string {
 	codeBlockLang := ""
 
 	for len(remaining) > maxMessageLength {
-		cutIndex := findOptimalCutPoint(remaining[:maxMessageLength])
+		limit := runeSafeLimit(remaining, maxMessageLength)
+		cutIndex := findOptimalCutPoint(remaining[:limit])
 		if cutIndex <= 0 {
-			cutIndex = maxMessageLength
+			cutIndex = limit
 		}
 
 		part := remaining[:cutIndex]
@@ -634,3 +636,31 @@ func FormatMarkdownTables(input string) string {
 	return result
 }
 
+// truncateRunes cuts s to at most maxRunes characters without splitting a
+// multi-byte character, and appends suffix when it cut anything.
+func truncateRunes(s string, maxRunes int, suffix string) string {
+	if maxRunes <= 0 {
+		return suffix
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i] + suffix
+		}
+		count++
+	}
+	return s
+}
+
+// runeSafeLimit returns the largest index <= maxBytes that does not split a UTF-8 character.
+func runeSafeLimit(s string, maxBytes int) int {
+	if len(s) <= maxBytes {
+		return len(s)
+	}
+	for i := maxBytes; i > 0; i-- {
+		if utf8.RuneStart(s[i]) {
+			return i
+		}
+	}
+	return maxBytes
+}

@@ -146,6 +146,28 @@ Antigravity CLI
 
    # Proxy outbound opsional untuk Telegram API
    TELEGRAM_PROXY=
+
+   # --- Keamanan ---
+   # Kirim --dangerously-skip-permissions ke agy (default: false). Saat off, agy
+   # menyetujui aksi aman sendiri, menolak sisanya, dan bot mencantumkan yang dilewati.
+   AGY_SKIP_PERMISSIONS=false
+   # Perintah berisiko (rm -rf, find -delete, curl | sh, mkfs, force push...): block atau warn
+   AGY_RISKY_COMMANDS=block
+   # Path yang tidak boleh disentuh agent (pisahkan dengan koma)
+   PROTECTED_PATHS=
+
+   # --- Runner ---
+   # print: agy -p per pesan (default). acp: satu proses "agy acp" yang terus jalan,
+   # dengan tombol Izinkan/Tolak di Telegram untuk setiap permintaan izin.
+   AGY_RUNNER=print
+   PERMISSION_TIMEOUT_SECONDS=300
+   # Berapa topik forum yang boleh menjalankan giliran bersamaan (0 = tanpa batas)
+   MAX_CONCURRENT_TURNS=2
+
+   # --- Pengaturan khusus mesin (tidak ada path pribadi di kode) ---
+   WORKSPACES=Home:/home/username,Aplikasiku:/home/username/repo/app
+   RESTART_COMMAND=pm2 restart agy-gram
+   EDGE_TTS_BIN=
    ```
 
 > [!TIP]
@@ -194,9 +216,12 @@ pm2 save
 
 ## 🔒 Pengerasan Keamanan (Security)
 
-1. **Whitelist ID Pengguna:** Hanya akun yang terdaftar pada `ALLOWED_USER_IDS` yang dapat mengirim perintah ke bot.
-2. **Koneksi Outbound Saja:** Tidak membuka port incoming sama sekali, aman di balik NAT dan firewall rumah.
-3. **Isolasi Proxy:** Memastikan variabel proxy lokal tidak mengontaminasi eksekusi internal CLI Antigravity.
+1. **Whitelist ID Pengguna:** Hanya akun yang terdaftar pada `ALLOWED_USER_IDS` yang dapat mengirim perintah ke bot. Pesan dari akun lain diabaikan (tanpa balasan) dan ID-nya dicatat di log.
+2. **Izin bawaan agy tetap aktif:** `--dangerously-skip-permissions` hanya dipakai jika `AGY_SKIP_PERMISSIONS=true`. Dengan `AGY_RUNNER=acp`, setiap permintaan izin muncul sebagai tombol Izinkan/Tolak; yang tidak dijawab otomatis ditolak.
+3. **Penjaga perintah:** perintah seperti `rm -rf`, `find -delete`, `curl | sh`, `mkfs`, `dd of=`, force push, dan apa pun yang menyentuh `PROTECTED_PATHS` menghentikan giliran (`AGY_RISKY_COMMANDS=block`). Opsi "selalu izinkan" tidak pernah ditawarkan untuknya. Ini lapisan kedua, bukan sandbox.
+4. **Aksi git minta konfirmasi:** `/undo` menampilkan apa yang akan dihapus dan bertanya dulu; commit dan push adalah tombol terpisah.
+5. **Koneksi Outbound Saja:** Tidak membuka port incoming sama sekali, aman di balik NAT dan firewall rumah.
+6. **Isolasi Proxy:** Memastikan variabel proxy lokal tidak mengontaminasi eksekusi internal CLI Antigravity.
 
 ---
 

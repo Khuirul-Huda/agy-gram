@@ -2,9 +2,12 @@ package bot
 
 import (
 	"fmt"
+	"html"
 	"path/filepath"
+	"strconv"
 	"strings"
 
+	"github.com/Khuirul-Huda/agy-gram/internal/config"
 	"github.com/Khuirul-Huda/agy-gram/internal/domain"
 	tele "gopkg.in/telebot.v3"
 )
@@ -112,7 +115,7 @@ func (h *Handler) HandleWorkspace(c tele.Context) error {
 	args := strings.TrimSpace(c.Message().Payload)
 	if args != "" {
 		s.SetWorkspace(args)
-		return c.Send(fmt.Sprintf("📁 Workspace disetel ke: <code>%s</code>", args), tele.ModeHTML)
+		return c.Send(fmt.Sprintf("📁 Workspace disetel ke: <code>%s</code>", html.EscapeString(args)), tele.ModeHTML)
 	}
 
 	text, menu := h.buildWorkspaceMenuFor(s)
@@ -120,20 +123,13 @@ func (h *Handler) HandleWorkspace(c tele.Context) error {
 }
 
 // HandleWorkspaceCallback handles interactive workspace switching.
+// The callback data is the index of the workspace in the configured list.
 func (h *Handler) HandleWorkspaceCallback(c tele.Context) error {
 	_ = c.Respond()
 	s := h.getSession(c)
-	cb := c.Callback()
-	if cb != nil && cb.Data != "" {
-		switch cb.Data {
-		case "ws_home":
-			s.SetWorkspace("/home/huda")
-		case "ws_agy":
-			s.SetWorkspace("/home/huda/repo/agy-gram")
-		case "ws_mocci":
-			s.SetWorkspace("/home/huda/repo/Mocci")
-		case "ws_cctv":
-			s.SetWorkspace("/home/huda/cctv_recordings")
+	if cb := c.Callback(); cb != nil && cb.Data != "" {
+		if ws, ok := h.workspaceByIndex(cb.Data); ok {
+			s.SetWorkspace(ws.Path)
 		}
 	}
 
@@ -145,39 +141,32 @@ func (h *Handler) buildWorkspaceMenu() (string, *tele.ReplyMarkup) {
 	return h.buildWorkspaceMenuFor(h.session)
 }
 
-func (h *Handler) buildWorkspaceMenuFor(s domain.SessionManager) (string, *tele.ReplyMarkup) {
-	currentWs := s.GetWorkspace()
-	if currentWs == "" {
-		currentWs = "/home/huda"
+func (h *Handler) workspaceByIndex(data string) (config.Workspace, bool) {
+	idx, err := strconv.Atoi(data)
+	if err != nil || idx < 0 || idx >= len(h.settings.Workspaces) {
+		return config.Workspace{}, false
 	}
+	return h.settings.Workspaces[idx], true
+}
+
+func (h *Handler) buildWorkspaceMenuFor(s domain.SessionManager) (string, *tele.ReplyMarkup) {
+	currentWs := h.workspaceFor(s)
 
 	text := fmt.Sprintf(`📁 <b>Pengaturan Target Workspace</b>
 
 • <b>Workspace Aktif:</b> <code>%s</code>
 
-Pilih direktori kerja yang ingin dikelola oleh Antigravity CLI:`, currentWs)
+Pilih direktori kerja yang ingin dikelola oleh Antigravity CLI (daftar diatur lewat <code>WORKSPACES</code> di .env), atau kirim <code>/workspace /path/lain</code>:`, html.EscapeString(currentWs))
 
 	menu := &tele.ReplyMarkup{}
 
-	workspaces := []struct {
-		id   string
-		path string
-		name string
-	}{
-		{"ws_home", "/home/huda", "🏠 Home (/home/huda)"},
-		{"ws_agy", "/home/huda/repo/agy-gram", "🤖 agy-gram repo"},
-		{"ws_mocci", "/home/huda/repo/Mocci", "🐱 Mocci Bot repo"},
-		{"ws_cctv", "/home/huda/cctv_recordings", "📹 CCTV Recordings"},
-	}
-
 	var rows []tele.Row
-	for _, ws := range workspaces {
-		label := ws.name
-		if filepath.Clean(currentWs) == filepath.Clean(ws.path) {
+	for i, ws := range h.settings.Workspaces {
+		label := fmt.Sprintf("📁 %s (%s)", ws.Name, ws.Path)
+		if filepath.Clean(currentWs) == filepath.Clean(ws.Path) {
 			label = "✅ " + label
 		}
-		btn := menu.Data(label, "ws_set", ws.id)
-		rows = append(rows, menu.Row(btn))
+		rows = append(rows, menu.Row(menu.Data(label, "ws_set", strconv.Itoa(i))))
 	}
 
 	btnBack := menu.Data("⬅️ Kembali ke Menu", "main_menu")

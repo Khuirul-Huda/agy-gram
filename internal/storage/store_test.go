@@ -26,12 +26,12 @@ func TestBoltStore_SaveAndLoad(t *testing.T) {
 
 	// Save session
 	testState := SessionState{
-		ConversationID:  "conv-12345",
-		ContinueSession: true,
-		Mode:            "plan",
-		Model:           "gemini-2.5-pro",
-		Effort:          "high",
-		Language:        "id",
+		ConversationID:         "conv-12345",
+		ContinueSession:        true,
+		Mode:                   "plan",
+		Model:                  "gemini-2.5-pro",
+		Effort:                 "high",
+		Language:               "id",
 		ThinkingEnabled:        true,
 		LastUserID:             987654321,
 		LastDeliveredStepIndex: 123,
@@ -102,5 +102,34 @@ func TestBoltStore_SaveAndLoad(t *testing.T) {
 	clearedTurn, err := store.LoadActiveTurn()
 	if err != nil || clearedTurn != nil {
 		t.Errorf("expected nil turn after clear, got %+v", clearedTurn)
+	}
+}
+
+func TestActiveTurnsPerTopic(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "turns.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_ = store.SaveActiveTurn(ActiveTurn{ChatID: 1, ThreadID: 10, MessageID: 100, Prompt: "a"})
+	_ = store.SaveActiveTurn(ActiveTurn{ChatID: 1, ThreadID: 20, MessageID: 200, Prompt: "b"})
+
+	turns, err := store.LoadActiveTurns()
+	if err != nil || len(turns) != 2 {
+		t.Fatalf("expected 2 active turns, got %d (%v)", len(turns), err)
+	}
+
+	if err := store.ClearActiveTurnFor(1, 10); err != nil {
+		t.Fatal(err)
+	}
+	turns, _ = store.LoadActiveTurns()
+	if len(turns) != 1 || turns[0].Prompt != "b" {
+		t.Fatalf("expected only topic 20 to remain, got %+v", turns)
+	}
+
+	_ = store.ClearActiveTurn()
+	if turns, _ = store.LoadActiveTurns(); len(turns) != 0 {
+		t.Fatalf("expected no active turns after clearing, got %+v", turns)
 	}
 }

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -31,14 +32,14 @@ type ActiveTurn struct {
 
 // SessionState stores persistent session information across bot restarts.
 type SessionState struct {
-	ConversationID  string    `json:"conversation_id"`
-	Title           string    `json:"title"`
-	Workspace       string    `json:"workspace"`
-	ContinueSession bool      `json:"continue_session"`
-	Mode            string    `json:"mode"`
-	Model           string    `json:"model"`
-	Effort          string    `json:"effort"`
-	Language        string    `json:"language"`
+	ConversationID         string    `json:"conversation_id"`
+	Title                  string    `json:"title"`
+	Workspace              string    `json:"workspace"`
+	ContinueSession        bool      `json:"continue_session"`
+	Mode                   string    `json:"mode"`
+	Model                  string    `json:"model"`
+	Effort                 string    `json:"effort"`
+	Language               string    `json:"language"`
 	ThinkingEnabled        bool      `json:"thinking_enabled"`
 	LastUserID             int64     `json:"last_user_id"`
 	LastDeliveredStepIndex int       `json:"last_delivered_step_index"`
@@ -168,7 +169,13 @@ func (s *BoltStore) LoadTopicSession(topicKey string) (*SessionState, error) {
 	return &state, nil
 }
 
-// SaveActiveTurn persists metadata of an in-flight prompt turn.
+// activeTurnKey is the per-topic key for an in-flight turn. The old single key
+// (keyActiveTurn) is still read so a turn journaled before an upgrade is recovered.
+func activeTurnKey(chatID int64, threadID int) []byte {
+	return []byte(fmt.Sprintf("%s:%d:%d", keyActiveTurn, chatID, threadID))
+}
+
+// SaveActiveTurn persists metadata of an in-flight prompt turn, one per topic.
 func (s *BoltStore) SaveActiveTurn(turn ActiveTurn) error {
 	data, err := json.Marshal(turn)
 	if err != nil {
@@ -179,38 +186,74 @@ func (s *BoltStore) SaveActiveTurn(turn ActiveTurn) error {
 		if b == nil {
 			return fmt.Errorf("bucket %s not found", bucketState)
 		}
-		return b.Put(keyActiveTurn, data)
+		return b.Put(activeTurnKey(turn.ChatID, turn.ThreadID), data)
 	})
 }
 
-// LoadActiveTurn retrieves in-flight turn metadata if one was interrupted.
-func (s *BoltStore) LoadActiveTurn() (*ActiveTurn, error) {
-	var turn ActiveTurn
-	var found bool
+// LoadActiveTurns returns every in-flight turn that was interrupted, across topics.
+func (s *BoltStore) LoadActiveTurns() ([]ActiveTurn, error) {
+	var turns []ActiveTurn
+	prefix := append(append([]byte{}, keyActiveTurn...), ':')
 	err := s.db.View(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketState)
 		if b == nil {
 			return nil
 		}
-		data := b.Get(keyActiveTurn)
-		if len(data) == 0 {
-			return nil
+		if legacy := b.Get(keyActiveTurn); len(legacy) > 0 {
+			var t ActiveTurn
+			if json.Unmarshal(legacy, &t) == nil {
+				turns = append(turns, t)
+			}
 		}
-		found = true
-		return json.Unmarshal(data, &turn)
+		c := b.Cursor()
+		for k, v := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, v = c.Next() {
+			var t ActiveTurn
+			if json.Unmarshal(v, &t) == nil {
+				turns = append(turns, t)
+			}
+		}
+		return nil
 	})
-	if err != nil || !found {
-		return nil, err
-	}
-	return &turn, nil
+	return turns, err
 }
 
-// ClearActiveTurn deletes in-flight turn metadata upon normal completion.
-func (s *BoltStore) ClearActiveTurn() error {
+// LoadActiveTurn returns one interrupted turn, if any. Kept for callers that only need one.
+func (s *BoltStore) LoadActiveTurn() (*ActiveTurn, error) {
+	turns, err := s.LoadActiveTurns()
+	if err != nil || len(turns) == 0 {
+		return nil, err
+	}
+	return &turns[0], nil
+}
+
+// ClearActiveTurnFor deletes the in-flight marker of one topic.
+func (s *BoltStore) ClearActiveTurnFor(chatID int64, threadID int) error {
 	return s.db.Update(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketState)
 		if b == nil {
 			return nil
+		}
+		return b.Delete(activeTurnKey(chatID, threadID))
+	})
+}
+
+// ClearActiveTurn deletes every in-flight marker, including the legacy one.
+func (s *BoltStore) ClearActiveTurn() error {
+	prefix := append(append([]byte{}, keyActiveTurn...), ':')
+	return s.db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket(bucketState)
+		if b == nil {
+			return nil
+		}
+		var keys [][]byte
+		c := b.Cursor()
+		for k, _ := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, _ = c.Next() {
+			keys = append(keys, append([]byte{}, k...))
+		}
+		for _, k := range keys {
+			if err := b.Delete(k); err != nil {
+				return err
+			}
 		}
 		return b.Delete(keyActiveTurn)
 	})
