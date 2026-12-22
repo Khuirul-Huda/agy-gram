@@ -1,4 +1,4 @@
-.PHONY: all build run test e2e e2e-agents clean pm2-start pm2-stop pm2-restart pm2-logs
+.PHONY: all build run test e2e e2e-agents clean pm2-start pm2-stop pm2-restart pm2-logs e2e-live
 
 BINARY_NAME=agy-gram
 BIN_DIR=bin
@@ -30,6 +30,11 @@ e2e-agents:
 # Real agents, mock model, fake Telegram: see internal/e2e.
 e2e:
 	AGENT_GRAM_E2E_BIN=$(abspath $(E2E_AGENTS_DIR))/node_modules/.bin go test -tags e2e -count=1 -v ./internal/e2e/
+
+# OpenCode on a real hosted model (a free OpenCode Zen model by default), whole bot, fake Telegram.
+LIVE_MODEL ?= opencode/deepseek-v4.1-flash-free
+e2e-live:
+	AGENT_GRAM_E2E_LIVE_MODEL=$(LIVE_MODEL) AGENT_GRAM_E2E_BIN=$(abspath $(E2E_AGENTS_DIR))/node_modules/.bin go test -tags e2e -count=1 -v -timeout 30m -run TestOpenCodeLiveModel ./internal/e2e/
 
 clean:
 	@rm -rf $(BIN_DIR)

@@ -58,23 +58,27 @@ func TestBridgeEndToEnd(t *testing.T) {
 	defer store.Close()
 
 	guard := agent.NewCommandGuard(nil)
-	presets := agent.Presets()
-	claudeProc := agent.NewACPProcess(agent.ACPAgent{Name: "claude", Title: "Claude Code", Command: claudeBin, Env: envFor("claude")}, ws)
-	opencodeProc := agent.NewACPProcess(agent.ACPAgent{Name: "opencode", Title: "OpenCode", Command: opencodeBin, Args: []string{"acp"}, Env: envFor("opencode")}, ws)
-	defer claudeProc.Close()
-	defer opencodeProc.Close()
-	infos := []domain.AgentInfo{{Name: "claude", Title: "Claude Code"}, {Name: "opencode", Title: "OpenCode"}}
-	factories := map[string]agent.AgentFactory{
-		"claude": func() domain.AgentRunner {
-			return agent.NewACPRunner(claudeProc, ws, 3*time.Minute, agent.WithACPGuard(guard, true), agent.WithModeAliases(presets["claude"].ModeAliases))
-		},
-		"opencode": func() domain.AgentRunner {
-			return agent.NewACPRunner(opencodeProc, ws, 3*time.Minute, agent.WithACPGuard(guard, true), agent.WithModeAliases(presets["opencode"].ModeAliases))
-		},
+	agents := []string{"claude", "opencode"}
+	var infos []domain.AgentInfo
+	factories := map[string]agent.AgentFactory{}
+	for _, name := range agents {
+		spec := agent.Presets()[name]
+		spec.Command = findBin(spec.Command)
+		spec.Env = append(spec.Env, envFor(name)...)
+		proc := agent.NewACPProcess(spec.ACPAgent, ws)
+		defer proc.Close()
+		infos = append(infos, domain.AgentInfo{Name: spec.Name, Title: spec.Title})
+		s := spec
+		factories[name] = func() domain.AgentRunner {
+			return agent.NewACPRunner(proc, ws, 3*time.Minute,
+				agent.WithACPGuard(guard, true),
+				agent.WithModeAliases(s.ModeAliases),
+				agent.WithBridgeApproval(s.BridgeApprove...))
+		}
 	}
 	pool := agent.NewRunnerPool(func() domain.AgentRunner { return agent.NewAgentRouter(infos, factories) }, 2)
-	// "default" mode: Claude Code asks before running shell commands.
-	session := agent.NewSession("default", "", false, store)
+	// "auto", the bot's default mode.
+	session := agent.NewSession("auto", "", false, store)
 	handler := bot.NewHandler(pool, session, nil, store)
 	handler.Configure(bot.Settings{DefaultWorkspace: ws})
 
@@ -97,9 +101,35 @@ func TestBridgeEndToEnd(t *testing.T) {
 		t.Fatalf("no agent switch confirmation in topic 7; calls: %+v", tg.Calls())
 	}
 
-	// 2. Topic 9 (default agent, Claude Code) asks to run a command: a permission
-	//    prompt with buttons appears in topic 9, the test allows it, the answer arrives.
+	// 2. Topic 9 (default agent, Claude Code, auto mode): a safe command runs
+	//    without any button.
 	tg.SendText(chatID, userID, 9, "E2E-RUN:echo bridge-ok > bridge.txt && cat bridge.txt")
+	if _, ok := tg.WaitFor(60*time.Second, func(c faketg.Call) bool {
+		return c.Method == "editMessageText" && strings.Contains(c.Str("text"), "E2E-DONE bridge-ok")
+	}); !ok {
+		t.Fatalf("no final answer for topic 9; calls: %+v\nmock: %v", tg.Calls(), mock.Requests())
+	}
+	if data, _ := os.ReadFile(filepath.Join(ws, "bridge.txt")); strings.TrimSpace(string(data)) != "bridge-ok" {
+		t.Errorf("the safe command did not run: %q", data)
+	}
+	for _, c := range tg.Calls() {
+		for _, btn := range c.Buttons() {
+			if strings.Contains(btn.Data, "perm|") {
+				t.Errorf("a safe command in auto should not show permission buttons: %+v", c)
+			}
+		}
+	}
+
+	for _, c := range tg.Calls() {
+		if c.Method == "sendChatAction" && c.Str("message_thread_id") == "" {
+			t.Errorf("typing shown outside the topic: %+v", c.Params)
+		}
+	}
+
+	// 3. A risky command in topic 9 comes back as buttons; the user denies it.
+	_ = os.MkdirAll(filepath.Join(ws, "build"), 0755)
+	_ = os.WriteFile(filepath.Join(ws, "build", "keep.txt"), []byte("x"), 0644)
+	tg.SendText(chatID, userID, 9, "E2E-RUN:rm -rf ./build")
 	prompt, ok := tg.WaitFor(60*time.Second, func(c faketg.Call) bool {
 		if c.Method != "sendMessage" || !inThread("9")(c) {
 			return false
@@ -114,27 +144,33 @@ func TestBridgeEndToEnd(t *testing.T) {
 	if !ok {
 		t.Fatalf("no permission prompt in topic 9; calls: %+v\nmock: %v", tg.Calls(), mock.Requests())
 	}
-	var allow string
+	if !strings.Contains(prompt.Str("text"), "rm -rf ./build") || !strings.Contains(prompt.Str("text"), "Risky") && !strings.Contains(prompt.Str("text"), "berisiko") {
+		t.Errorf("prompt should show the command and flag it: %q", prompt.Str("text"))
+	}
+	var deny string
 	for _, btn := range prompt.Buttons() {
-		if strings.HasPrefix(btn.Text, "✅") {
-			allow = btn.Data
+		if strings.HasPrefix(btn.Text, "♾️") {
+			t.Errorf("no always-allow for a risky command: %+v", prompt.Buttons())
+		}
+		if strings.HasPrefix(btn.Text, "⛔") {
+			deny = btn.Data
 		}
 	}
-	if allow == "" {
-		t.Fatalf("no allow-once button: %+v", prompt.Buttons())
+	if deny == "" {
+		t.Fatalf("no deny button: %+v", prompt.Buttons())
 	}
-	tg.Press(chatID, userID, 9, prompt.MessageID(), allow)
-
+	tg.Press(chatID, userID, 9, prompt.MessageID(), deny)
 	if _, ok := tg.WaitFor(60*time.Second, func(c faketg.Call) bool {
-		return c.Method == "editMessageText" && strings.Contains(c.Str("text"), "E2E-DONE bridge-ok")
+		return c.Method == "editMessageText" && c.MessageID() == prompt.MessageID()
 	}); !ok {
-		t.Fatalf("no final answer for topic 9; calls: %+v\nmock: %v", tg.Calls(), mock.Requests())
+		t.Fatalf("the prompt was not updated after the press; calls: %+v", tg.Calls())
 	}
-	if data, _ := os.ReadFile(filepath.Join(ws, "bridge.txt")); strings.TrimSpace(string(data)) != "bridge-ok" {
-		t.Errorf("the approved command did not run: %q", data)
+	time.Sleep(2 * time.Second)
+	if _, err := os.Stat(filepath.Join(ws, "build", "keep.txt")); err != nil {
+		t.Fatal("the denied rm -rf ran")
 	}
 
-	// 3. Topic 7 now talks to OpenCode (OpenAI-style requests reach the mock).
+	// 4. Topic 7 now talks to OpenCode (OpenAI-style requests reach the mock).
 	tg.SendText(chatID, userID, 7, "say hello")
 	if _, ok := tg.WaitFor(60*time.Second, func(c faketg.Call) bool {
 		return c.Method == "editMessageText" && strings.Contains(c.Str("text"), "E2E-HELLO")
@@ -149,7 +185,7 @@ func TestBridgeEndToEnd(t *testing.T) {
 		t.Errorf("topic 7 should have used OpenCode (chat completions): %v", mock.Requests())
 	}
 
-	// 4. A stranger gets no answer at all.
+	// 5. A stranger gets no answer at all.
 	before := len(tg.Calls())
 	tg.SendText(chatID, stranger, 0, "hello?")
 	time.Sleep(1500 * time.Millisecond)

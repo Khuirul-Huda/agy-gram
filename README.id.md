@@ -238,6 +238,7 @@ pm2 save
 
 * `make test` : Menjalankan automated unit test untuk seluruh paket.
 * `make e2e-agents && make e2e` : Memasang Claude Code, Codex dan OpenCode (di `.e2e-agents/`) lalu menjalankan tes end-to-end: agent asli melawan mock model lokal, plus seluruh bot melawan Telegram API palsu. Tanpa API key.
+* `make e2e-live` : Menjalankan OpenCode dengan model gratis sungguhan (OpenCode Zen, tanpa akun) lewat seluruh bot, tetap dengan Telegram API palsu. `LIVE_MODEL=` untuk model lain. Model gratis kadang lambat, jadi ini tidak masuk CI.
 * `make build` : Mengompilasi ulang binary.
 * `make pm2-restart` : Kompilasi ulang dan me-reload service PM2.
 * `make pm2-stop` : Menghentikan service PM2.

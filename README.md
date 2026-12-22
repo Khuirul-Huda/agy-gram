@@ -240,6 +240,7 @@ pm2 save
 
 * `make test` : Run unit tests across all packages.
 * `make e2e-agents && make e2e` : Install Claude Code, Codex and OpenCode (in `.e2e-agents/`) and run the end-to-end tests: the real agents against a local mock model, plus the whole bot against a fake Telegram API. No API keys needed.
+* `make e2e-live` : Run OpenCode on a real free model (OpenCode Zen, no account needed) through the whole bot, with the fake Telegram API. `LIVE_MODEL=` picks another model. Free models can be slow, so this is not part of CI.
 * `make build` : Recompile standalone binary.
 * `make pm2-restart` : Recompile binary and reload the PM2 service.
 * `make pm2-stop` : Gracefully stop the PM2 process.
