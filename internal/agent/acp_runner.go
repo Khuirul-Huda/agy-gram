@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -83,35 +82,9 @@ func (p *ACPProcess) Close() {
 }
 
 func agentEnv(a ACPAgent) []string {
-	var env []string
-	for _, e := range os.Environ() {
-		if isBridgeSecret(strings.ToUpper(e)) {
-			continue
-		}
-		upper := strings.ToUpper(e)
-		if a.StripProxy && (strings.HasPrefix(upper, "HTTP_PROXY=") || strings.HasPrefix(upper, "HTTPS_PROXY=") || strings.HasPrefix(upper, "ALL_PROXY=")) {
-			continue
-		}
-		env = append(env, e)
-	}
-	return append(env, a.Env...)
+	return append(childEnv(a.StripProxy), a.Env...)
 }
 
-// isBridgeSecret reports environment entries that belong to the bridge, not to
-// agents: the Telegram token and proxy, and keys the bridge hands to one agent
-// only (DEEPSEEK_API_KEY, AGENT_<NAME>_ENV).
-func isBridgeSecret(upperEntry string) bool {
-	name, _, _ := strings.Cut(upperEntry, "=")
-	switch {
-	case strings.HasPrefix(name, "TELEGRAM_"):
-		return true
-	case name == "DEEPSEEK_API_KEY":
-		return true
-	case strings.HasPrefix(name, "AGENT_") && strings.HasSuffix(name, "_ENV"):
-		return true
-	}
-	return false
-}
 
 func lastLine(s string) string {
 	s = strings.TrimSpace(s)
