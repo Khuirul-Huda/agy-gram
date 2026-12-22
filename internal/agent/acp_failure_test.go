@@ -241,21 +241,39 @@ func TestAgentRouterOneTurnPerTopicAcrossAgents(t *testing.T) {
 		}
 		started.Wait()
 		// One of the two must be refused while the other is running.
-		err := <-results
+		var err error
+		select {
+		case err = <-results:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("round %d: both turns are running in one topic", round)
+		}
 		if !errors.Is(err, domain.ErrAgentBusy) {
 			t.Fatalf("round %d: two agents ran in one topic at once (first result %v)", round, err)
 		}
-		mu.Lock()
-		for _, b := range made {
-			select {
-			case <-b.release:
-			default:
-				close(b.release)
+		// Release the running turn. Its runner may not exist yet (the router
+		// creates it on first use), so keep releasing until the turn returns.
+		deadline := time.After(10 * time.Second)
+	wait:
+		for {
+			mu.Lock()
+			for _, b := range made {
+				select {
+				case <-b.release:
+				default:
+					close(b.release)
+				}
 			}
-		}
-		mu.Unlock()
-		if err := <-results; err != nil {
-			t.Fatalf("round %d: the running turn failed: %v", round, err)
+			mu.Unlock()
+			select {
+			case err := <-results:
+				if err != nil {
+					t.Fatalf("round %d: the running turn failed: %v", round, err)
+				}
+				break wait
+			case <-deadline:
+				t.Fatalf("round %d: the running turn never finished", round)
+			case <-time.After(10 * time.Millisecond):
+			}
 		}
 	}
 }
