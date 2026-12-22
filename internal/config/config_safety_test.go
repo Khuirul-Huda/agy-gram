@@ -89,8 +89,11 @@ func TestParseAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(agents) != 3 || agents[0].Name != "codex" {
-		t.Fatalf("expected codex first and duplicates dropped, got %+v", agents)
+	if len(agents) != 3 || agents[0].Name != "codex" || agents[1].Name != "claude" || agents[2].Name != "mybot" {
+		t.Fatalf("expected codex first, the rest in order and duplicates dropped, got %+v", agents)
+	}
+	if _, err := parseAgents("my bot", "", get); err == nil {
+		t.Error("an agent name with a space must be refused")
 	}
 	for _, a := range agents {
 		switch a.Name {

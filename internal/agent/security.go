@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -18,13 +19,24 @@ type CommandGuard struct {
 
 // NewCommandGuard creates a guard. Any command that mentions one of protectedPaths is treated as risky.
 func NewCommandGuard(protectedPaths []string) *CommandGuard {
+	home, _ := os.UserHomeDir()
 	var cleaned []string
 	for _, p := range protectedPaths {
 		p = strings.TrimSpace(p)
 		if p == "" {
 			continue
 		}
-		cleaned = append(cleaned, strings.ToLower(filepath.Clean(p)))
+		p = filepath.Clean(p)
+		cleaned = append(cleaned, strings.ToLower(p))
+		// A command or an agent's request may name the same place either way:
+		// ~/.ssh and /home/me/.ssh.
+		if home != "" {
+			if strings.HasPrefix(p, "~/") {
+				cleaned = append(cleaned, strings.ToLower(filepath.Join(home, p[2:])))
+			} else if strings.HasPrefix(p, home+"/") {
+				cleaned = append(cleaned, strings.ToLower("~/"+strings.TrimPrefix(p, home+"/")))
+			}
+		}
 	}
 	return &CommandGuard{protectedPaths: cleaned}
 }

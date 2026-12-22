@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -264,6 +265,8 @@ func splitList(raw string) []string {
 	return out
 }
 
+var validAgentName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+
 // KnownAgents are the agent names with built-in presets.
 var KnownAgents = map[string]bool{
 	"agy": true, "claude": true, "codex": true, "opencode": true, "deepseek": true,
@@ -277,6 +280,9 @@ func parseAgents(list, defaultAgent string, getenv func(string) string) ([]Agent
 	seen := map[string]bool{}
 	for _, name := range splitList(list) {
 		name = strings.ToLower(name)
+		if !validAgentName.MatchString(name) {
+			return nil, fmt.Errorf("agent name %q in AGENTS: use letters, digits, - or _", name)
+		}
 		if seen[name] {
 			continue
 		}
@@ -317,7 +323,9 @@ func parseAgents(list, defaultAgent string, getenv func(string) string) ([]Agent
 		if idx < 0 {
 			return nil, fmt.Errorf("DEFAULT_AGENT %q is not in AGENTS", d)
 		}
-		out[0], out[idx] = out[idx], out[0]
+		// Move the default to the front and keep the others in the listed order.
+		def := out[idx]
+		out = append(append([]AgentConfig{def}, out[:idx]...), out[idx+1:]...)
 	}
 	return out, nil
 }

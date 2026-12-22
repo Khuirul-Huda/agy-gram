@@ -1,6 +1,9 @@
 package agent
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestIsCommandRisky(t *testing.T) {
 	riskyCases := []string{
@@ -109,5 +112,22 @@ func TestCommandGuardProtectedPaths(t *testing.T) {
 	}
 	if risky, _ := IsCommandRisky("cat /srv/game/worlds/level.dat"); risky {
 		t.Error("default guard should not know about configured protected paths")
+	}
+}
+
+func TestProtectedPathsMatchHomeEitherWay(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	g := NewCommandGuard([]string{"~/.ssh"})
+	for _, cmd := range []string{"cat ~/.ssh/id_rsa", "cp " + home + "/.ssh/id_rsa /tmp/x"} {
+		if risky, _ := g.Check(cmd); !risky {
+			t.Errorf("%q touches the protected ~/.ssh", cmd)
+		}
+	}
+	g = NewCommandGuard([]string{home + "/.config/agy"})
+	if risky, _ := g.Check("rm ~/.config/agy/settings.json"); !risky {
+		t.Error("~/ form of a protected absolute path must match")
 	}
 }
