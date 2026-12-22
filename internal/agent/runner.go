@@ -138,18 +138,7 @@ func (r *Runner) Execute(ctx context.Context, opts domain.PromptOptions) (string
 	}
 
 	// Ensure agy CLI process NEVER inherits any proxy; it must run 100% direct without proxy
-	var cleanEnv []string
-	for _, env := range os.Environ() {
-		upper := strings.ToUpper(env)
-		if strings.HasPrefix(upper, "HTTP_PROXY=") ||
-			strings.HasPrefix(upper, "HTTPS_PROXY=") ||
-			strings.HasPrefix(upper, "ALL_PROXY=") ||
-			strings.HasPrefix(upper, "TELEGRAM_PROXY=") {
-			continue
-		}
-		cleanEnv = append(cleanEnv, env)
-	}
-	cmd.Env = cleanEnv
+	cmd.Env = childEnv(true)
 
 	// Put process into its own process group to ensure clean termination of children,
 	// and on timeout or cancel kill the whole group, not only agy itself.
@@ -483,18 +472,7 @@ func (r *Runner) GetUsage(ctx context.Context) (*domain.QuotaInfo, error) {
 	cmd := exec.CommandContext(cmdCtx, r.binPath, "-p", "/usage", "--output-format", "json")
 	cmd.Dir = r.workingDir
 
-	var cleanEnv []string
-	for _, env := range os.Environ() {
-		upper := strings.ToUpper(env)
-		if strings.HasPrefix(upper, "HTTP_PROXY=") ||
-			strings.HasPrefix(upper, "HTTPS_PROXY=") ||
-			strings.HasPrefix(upper, "ALL_PROXY=") ||
-			strings.HasPrefix(upper, "TELEGRAM_PROXY=") {
-			continue
-		}
-		cleanEnv = append(cleanEnv, env)
-	}
-	cmd.Env = cleanEnv
+	cmd.Env = childEnv(true)
 
 	out, err := cmd.Output()
 	if err != nil {

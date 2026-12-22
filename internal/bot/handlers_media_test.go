@@ -43,3 +43,42 @@ func TestTruncateRunes(t *testing.T) {
 		t.Errorf("unexpected %q", got)
 	}
 }
+
+func TestCreateUploadStaysInUploads(t *testing.T) {
+	ws := t.TempDir()
+	for _, name := range []string{"../../.bashrc", "../.git/hooks/pre-commit", "..", ".env", `..\..\evil.bat`, ""} {
+		f, path, err := createUpload(ws, name)
+		if err != nil {
+			t.Fatalf("%q: %v", name, err)
+		}
+		f.Close()
+		if filepath.Dir(path) != filepath.Join(mustReal(t, ws), "uploads") {
+			t.Errorf("%q was written to %s", name, path)
+		}
+	}
+	// A taken name gets a number instead of overwriting.
+	f1, p1, _ := createUpload(ws, "notes.txt")
+	f1.Close()
+	f2, p2, _ := createUpload(ws, "notes.txt")
+	f2.Close()
+	if p1 == p2 {
+		t.Error("an upload overwrote an existing file")
+	}
+	// uploads/ pointing out of the workspace is refused.
+	ws2 := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(ws2, "uploads")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := createUpload(ws2, "x.txt"); err == nil {
+		t.Error("uploads/ is a link out of the workspace; the upload must be refused")
+	}
+}
+
+func mustReal(t *testing.T, p string) string {
+	t.Helper()
+	r, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}

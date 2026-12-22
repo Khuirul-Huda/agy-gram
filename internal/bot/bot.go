@@ -40,6 +40,7 @@ func NewBot(cfg *config.Config, handler *Handler, session domain.SessionManager,
 		Token:  cfg.TelegramBotToken,
 		Poller: &tele.LongPoller{Timeout: 10 * time.Second},
 		Client: client,
+		URL:    cfg.TelegramAPIURL, // empty means api.telegram.org
 	}
 
 	b, err := tele.NewBot(pref)
@@ -73,19 +74,19 @@ func (b *Bot) registerBotCommands() {
 		{Text: "start", Description: "Mulai dan info bot"},
 		{Text: "help", Description: "Panduan lengkap penggunaan"},
 		{Text: "new", Description: "Mulai sesi percakapan baru"},
-		{Text: "agent", Description: "Ganti backend agent (agy / copilot)"},
+		{Text: "agent", Description: "Pilih agent topik ini (agy, Claude, Codex, OpenCode, ...)"},
 		{Text: "model", Description: "Pilih model AI (Gemini, Claude, GPT)"},
 		{Text: "effort", Description: "Atur tingkat reasoning effort"},
 		{Text: "mode", Description: "Atur mode (auto, plan, accept-edits)"},
 		{Text: "thinking", Description: "Toggle verbose thinking stream"},
 		{Text: "sessions", Description: "Pilih / beralih riwayat sesi percakapan"},
-		{Text: "workspace", Description: "Ganti target direktori kerja AGY"},
+		{Text: "workspace", Description: "Ganti direktori kerja topik ini"},
 		{Text: "diff", Description: "Lihat uncommitted git diff di workspace"},
 		{Text: "commit", Description: "Commit perubahan git (push lewat tombol terpisah)"},
 		{Text: "undo", Description: "Batalkan perubahan uncommitted git"},
 		{Text: "status", Description: "Cek hardware & status server"},
 		{Text: "usage", Description: "Cek kuota token & limit model AI"},
-		{Text: "restart", Description: "Restart aman service AGY-Gram"},
+		{Text: "restart", Description: "Restart aman service Agent-Gram"},
 		{Text: "stop", Description: "Hentikan proses yang sedang berjalan"},
 	}
 
@@ -190,13 +191,13 @@ func (b *Bot) registerRoutes() {
 	b.teleBot.Handle(&tele.Btn{Unique: "effort_set"}, b.handler.HandleSetEffortCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "mode_menu"}, func(c tele.Context) error {
 		_ = c.Respond()
-		text, menu := b.handler.buildModeMenu()
+		text, menu := b.handler.buildModeMenuFor(b.handler.getSession(c))
 		return safeEdit(c, text, menu, tele.ModeHTML)
 	})
 	b.teleBot.Handle(&tele.Btn{Unique: "mode_set"}, b.handler.HandleSetModeCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "thinking_menu"}, func(c tele.Context) error {
 		_ = c.Respond()
-		text, menu := b.handler.buildThinkingMenu()
+		text, menu := b.handler.buildThinkingMenu(b.handler.getSession(c))
 		return safeEdit(c, text, menu, tele.ModeHTML)
 	})
 	b.teleBot.Handle(&tele.Btn{Unique: "thinking_set"}, b.handler.HandleSetThinkingCallback)
@@ -224,6 +225,7 @@ func (b *Bot) registerRoutes() {
 	b.teleBot.Handle(&tele.Btn{Unique: "perm"}, b.handler.HandlePermissionCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "voice_tts"}, b.handler.HandleVoiceTTSCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "agent_set"}, b.handler.HandleSetAgentCallback)
+	b.teleBot.Handle(&tele.Btn{Unique: "agent_menu"}, b.handler.HandleAgentMenuCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "voice_loading"}, func(c tele.Context) error {
 		session := b.handler.getSession(c)
 		toast := "⏳ Audio sedang diproses, mohon tunggu sebentar..."

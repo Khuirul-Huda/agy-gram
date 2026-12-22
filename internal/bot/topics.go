@@ -49,3 +49,8 @@ func keepTopic(next tele.HandlerFunc) tele.HandlerFunc {
 		return next(c)
 	}
 }
+
+// Notify shows "typing…" in the topic instead of the General topic.
+func (c topicContext) Notify(action tele.ChatAction) error {
+	return c.Bot().Notify(c.Recipient(), action, c.threadID)
+}

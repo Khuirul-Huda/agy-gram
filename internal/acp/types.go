@@ -222,6 +222,9 @@ type PromptResult struct {
 	Usage      json.RawMessage `json:"usage,omitempty"`
 }
 
+// CodeAuthRequired is the error code ACP agents use when they need a login.
+const CodeAuthRequired = -32000
+
 // RPCError is a JSON-RPC error returned by the agent.
 type RPCError struct {
 	Code    int             `json:"code"`

@@ -6,8 +6,17 @@
 //
 //	"edit"       thought, an edit tool call with a diff, then a reply
 //	"ask"        asks permission to run "rm -rf build" and reports the choice
+//	"safe-ask"   the same for "ls"
 //	"risky-auto" starts "rm -rf /tmp/x" without asking, then waits to be cancelled
 //	"slow"       waits until cancelled
+//	"stuck-risky" starts "rm -rf /tmp/y" without asking and ignores cancel
+//	"hang"       ignores cancel and never ends the turn
+//	"crash"      exits in the middle of the turn
+//	"needs-login" fails the prompt with "Authentication required" (-32000)
+//	"read-file:<path>" asks permission to read <path> ("WS/x" means inside the session's cwd)
+//	"leave-plan" switches its own mode to default, as an agent does when it leaves plan mode
+//	"blind-ask"  asks to run a command whose request carries only the title "Terminal"
+//	"garbage"    writes noise and malformed updates, then replies "survived"
 //	"status"     replies with the current mode and model
 //	anything     replies "you said: <prompt>"
 package acptest
@@ -53,6 +62,7 @@ type fakeAgent struct {
 type fakeSession struct {
 	mode  string
 	model string
+	cwd   string
 }
 
 func newFakeAgent() *fakeAgent {
@@ -76,6 +86,13 @@ func (a *fakeAgent) send(v interface{}) {
 	a.outMu.Lock()
 	defer a.outMu.Unlock()
 	_ = a.out.Encode(v)
+}
+
+// write sends raw bytes, for malformed output.
+func (a *fakeAgent) write(b []byte) {
+	a.outMu.Lock()
+	defer a.outMu.Unlock()
+	_, _ = os.Stdout.Write(b)
 }
 
 func (a *fakeAgent) reply(id json.RawMessage, result interface{}) {
@@ -150,7 +167,8 @@ func (a *fakeAgent) handle(m msg) {
 		a.mu.Lock()
 		a.counter++
 		id := fmt.Sprintf("s-%d", a.counter)
-		a.sessions[id] = &fakeSession{mode: "default", model: "fake-small"}
+		cwd, _ := p["cwd"].(string)
+		a.sessions[id] = &fakeSession{mode: "default", model: "fake-small", cwd: cwd}
 		a.mu.Unlock()
 		a.reply(m.ID, a.setup(id))
 	case "session/resume", "session/load":
@@ -259,6 +277,81 @@ func (a *fakeAgent) prompt(id json.RawMessage, sid string, p map[string]interfac
 		a.chunk(sid, "agent_message_chunk", "greeting.")
 		done("end_turn")
 
+	case strings.Contains(text, "stuck-risky"):
+		a.update(sid, map[string]interface{}{
+			"sessionUpdate": "tool_call", "toolCallId": "t4", "title": "Run rm", "kind": "execute", "status": "in_progress",
+			"rawInput": map[string]string{"command": "rm -rf /tmp/y"},
+		})
+		select {} // ignores cancel; only killing the process ends it
+
+	case strings.Contains(text, "hang"):
+		select {}
+
+	case strings.Contains(text, "crash"):
+		a.chunk(sid, "agent_message_chunk", "about to crash")
+		os.Exit(2)
+
+	case strings.HasPrefix(text, "read-file:"):
+		path := strings.TrimPrefix(text, "read-file:")
+		a.mu.Lock()
+		if s := a.sessions[sid]; s != nil {
+			path = strings.Replace(path, "WS", s.cwd, 1)
+		}
+		a.mu.Unlock()
+		result := a.request("session/request_permission", map[string]interface{}{
+			"sessionId": sid,
+			"toolCall":  map[string]interface{}{"toolCallId": "t5", "title": "Read " + path, "kind": "read", "locations": []map[string]string{{"path": path}}},
+			"options": []map[string]string{
+				{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+				{"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+			},
+		})
+		var res struct {
+			Outcome struct {
+				OptionID string `json:"optionId"`
+			} `json:"outcome"`
+		}
+		_ = json.Unmarshal(result, &res)
+		a.chunk(sid, "agent_message_chunk", "read: "+res.Outcome.OptionID)
+		done("end_turn")
+
+	case strings.Contains(text, "blind-ask"):
+		result := a.request("session/request_permission", map[string]interface{}{
+			"sessionId": sid,
+			"toolCall":  map[string]interface{}{"toolCallId": "t6", "title": "Terminal", "kind": "execute"},
+			"options": []map[string]string{
+				{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+				{"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+			},
+		})
+		var res struct {
+			Outcome struct {
+				OptionID string `json:"optionId"`
+			} `json:"outcome"`
+		}
+		_ = json.Unmarshal(result, &res)
+		a.chunk(sid, "agent_message_chunk", "blind: "+res.Outcome.OptionID)
+		done("end_turn")
+
+	case strings.Contains(text, "leave-plan"):
+		a.withSession(sid, func(s *fakeSession) { s.mode = "default" })
+		a.update(sid, map[string]interface{}{"sessionUpdate": "current_mode_update", "currentModeId": "default"})
+		a.chunk(sid, "agent_message_chunk", "left plan mode")
+		done("end_turn")
+
+	case strings.Contains(text, "needs-login"):
+		a.fail(id, -32000, "Authentication required")
+
+	case strings.Contains(text, "garbage"):
+		a.write([]byte("this is not json\n"))
+		a.write([]byte("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":\"not an object\"}\n"))
+		a.update("some-other-session", map[string]interface{}{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": "LEAK"}})
+		a.update(sid, map[string]interface{}{"sessionUpdate": "tool_call_update"}) // no id
+		a.update(sid, map[string]interface{}{"sessionUpdate": "brand_new_update_kind", "x": 1})
+		a.update(sid, map[string]interface{}{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "image", "data": "AAAA"}})
+		a.chunk(sid, "agent_message_chunk", "survived")
+		done("end_turn")
+
 	case strings.Contains(text, "risky-auto"):
 		a.update(sid, map[string]interface{}{
 			"sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Run rm", "kind": "execute", "status": "in_progress",
@@ -266,6 +359,7 @@ func (a *fakeAgent) prompt(id json.RawMessage, sid string, p map[string]interfac
 		})
 		select {
 		case <-cancelled:
+			a.update(sid, map[string]interface{}{"sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "failed"})
 			done("cancelled")
 		case <-time.After(20 * time.Second):
 			a.chunk(sid, "agent_message_chunk", "deleted everything")
@@ -273,13 +367,17 @@ func (a *fakeAgent) prompt(id json.RawMessage, sid string, p map[string]interfac
 		}
 
 	case strings.Contains(text, "ask"):
+		command := "rm -rf build"
+		if strings.Contains(text, "safe-ask") {
+			command = "ls"
+		}
 		a.update(sid, map[string]interface{}{
-			"sessionUpdate": "tool_call", "toolCallId": "t3", "title": "`rm -rf build`", "kind": "execute", "status": "pending",
-			"rawInput": map[string]string{"command": "rm -rf build"},
+			"sessionUpdate": "tool_call", "toolCallId": "t3", "title": "`" + command + "`", "kind": "execute", "status": "pending",
+			"rawInput": map[string]string{"command": command},
 		})
 		result := a.request("session/request_permission", map[string]interface{}{
 			"sessionId": sid,
-			"toolCall":  map[string]interface{}{"toolCallId": "t3", "title": "`rm -rf build`", "kind": "execute", "rawInput": map[string]string{"command": "rm -rf build"}},
+			"toolCall":  map[string]interface{}{"toolCallId": "t3", "title": "`" + command + "`", "kind": "execute", "rawInput": map[string]string{"command": command}},
 			"options": []map[string]string{
 				{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
 				{"optionId": "always", "name": "Always allow", "kind": "allow_always"},

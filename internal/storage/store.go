@@ -40,6 +40,7 @@ type SessionState struct {
 	Model                  string    `json:"model"`
 	Effort                 string    `json:"effort"`
 	Language               string    `json:"language"`
+	Agent                  string    `json:"agent,omitempty"`
 	ThinkingEnabled        bool      `json:"thinking_enabled"`
 	LastUserID             int64     `json:"last_user_id"`
 	LastDeliveredStepIndex int       `json:"last_delivered_step_index"`
@@ -188,6 +189,30 @@ func (s *BoltStore) SaveActiveTurn(turn ActiveTurn) error {
 		}
 		return b.Put(activeTurnKey(turn.ChatID, turn.ThreadID), data)
 	})
+}
+
+// StartActiveTurn journals a turn unless the topic already has one in flight,
+// and reports whether it did. Two messages that reach a topic together must not
+// overwrite (and then clear) each other's journal.
+func (s *BoltStore) StartActiveTurn(turn ActiveTurn) (bool, error) {
+	data, err := json.Marshal(turn)
+	if err != nil {
+		return false, err
+	}
+	started := false
+	err = s.db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket(bucketState)
+		if b == nil {
+			return fmt.Errorf("bucket %s not found", bucketState)
+		}
+		key := activeTurnKey(turn.ChatID, turn.ThreadID)
+		if b.Get(key) != nil {
+			return nil
+		}
+		started = true
+		return b.Put(key, data)
+	})
+	return started, err
 }
 
 // LoadActiveTurns returns every in-flight turn that was interrupted, across topics.

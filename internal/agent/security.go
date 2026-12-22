@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -18,13 +19,24 @@ type CommandGuard struct {
 
 // NewCommandGuard creates a guard. Any command that mentions one of protectedPaths is treated as risky.
 func NewCommandGuard(protectedPaths []string) *CommandGuard {
+	home, _ := os.UserHomeDir()
 	var cleaned []string
 	for _, p := range protectedPaths {
 		p = strings.TrimSpace(p)
 		if p == "" {
 			continue
 		}
-		cleaned = append(cleaned, strings.ToLower(filepath.Clean(p)))
+		p = filepath.Clean(p)
+		cleaned = append(cleaned, strings.ToLower(p))
+		// A command or an agent's request may name the same place either way:
+		// ~/.ssh and /home/me/.ssh.
+		if home != "" {
+			if strings.HasPrefix(p, "~/") {
+				cleaned = append(cleaned, strings.ToLower(filepath.Join(home, p[2:])))
+			} else if strings.HasPrefix(p, home+"/") {
+				cleaned = append(cleaned, strings.ToLower("~/"+strings.TrimPrefix(p, home+"/")))
+			}
+		}
 	}
 	return &CommandGuard{protectedPaths: cleaned}
 }
@@ -183,15 +195,6 @@ func hasArg(args []string, values ...string) bool {
 	return false
 }
 
-func indexOf(args []string, value string) int {
-	for i, a := range args {
-		if a == value {
-			return i
-		}
-	}
-	return -1
-}
-
 func touchesWidePath(args []string) bool {
 	for _, a := range args {
 		switch a {
@@ -304,9 +307,12 @@ func checkSegment(fields []string) (bool, string) {
 		}
 	case prog == "userdel", prog == "deluser", prog == "passwd":
 		return true, prog + " changes system accounts"
-	case prog == "sh", prog == "bash", prog == "zsh", prog == "dash":
-		if i := indexOf(args, "-c"); i >= 0 {
-			return checkSegment(args[i+1:])
+	case prog == "sh", prog == "bash", prog == "zsh", prog == "dash", prog == "ksh", prog == "fish":
+		// -c, or a flag group holding c such as -lc or -ec (bash -lc 'rm -rf x').
+		for i, a := range args {
+			if len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.ContainsRune(a[1:], 'c') {
+				return checkSegment(args[i+1:])
+			}
 		}
 	case prog == "eval":
 		return checkSegment(args)

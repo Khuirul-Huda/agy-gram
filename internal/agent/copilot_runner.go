@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -195,16 +194,5 @@ func (r *CopilotRunner) cleanupProcess() {
 // filterProxyEnv returns a copy of os.Environ() with all proxy variables stripped.
 // Copilot CLI must connect directly without inheriting any proxy settings.
 func filterProxyEnv() []string {
-	var clean []string
-	for _, env := range os.Environ() {
-		upper := strings.ToUpper(env)
-		if strings.HasPrefix(upper, "HTTP_PROXY=") ||
-			strings.HasPrefix(upper, "HTTPS_PROXY=") ||
-			strings.HasPrefix(upper, "ALL_PROXY=") ||
-			strings.HasPrefix(upper, "TELEGRAM_PROXY=") {
-			continue
-		}
-		clean = append(clean, env)
-	}
-	return clean
+	return childEnv(true)
 }

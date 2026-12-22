@@ -14,14 +14,14 @@ import (
 
 // HandleSessions lists recent conversation sessions for easy switching.
 func (h *Handler) HandleSessions(c tele.Context) error {
-	text, menu := h.buildSessionsMenu(0)
+	text, menu := h.buildSessionsMenu(h.getSession(c), 0)
 	return c.Send(text, menu, tele.ModeHTML)
 }
 
 // HandleSessionsCallback handles navigation and pagination of session history.
 func (h *Handler) HandleSessionsCallback(c tele.Context) error {
 	_ = c.Respond()
-	text, menu := h.buildSessionsMenu(0)
+	text, menu := h.buildSessionsMenu(h.getSession(c), 0)
 	return safeEdit(c, text, menu, tele.ModeHTML)
 }
 
@@ -34,7 +34,10 @@ func (h *Handler) HandleSessionSwitchCallback(c tele.Context) error {
 	}
 
 	convID := cb.Data
-	if err := h.session.SwitchSession(convID); err != nil {
+	if h.runnerFor(c).IsRunning() {
+		return c.Send(msgStopFirst(h.langOf(c)))
+	}
+	if err := h.getSession(c).SwitchSession(convID); err != nil {
 		return c.Send(fmt.Sprintf("❌ Gagal beralih ke sesi <code>%s</code>: %v", convID, err), tele.ModeHTML)
 	}
 
@@ -51,10 +54,10 @@ func (h *Handler) HandleSessionSwitchCallback(c tele.Context) error {
 	return safeEdit(c, msg, menu, tele.ModeHTML)
 }
 
-func (h *Handler) buildSessionsMenu(page int) (string, *tele.ReplyMarkup) {
+func (h *Handler) buildSessionsMenu(s domain.SessionManager, page int) (string, *tele.ReplyMarkup) {
 	menu := &tele.ReplyMarkup{}
 
-	sessions, err := h.session.ListSessions(10)
+	sessions, err := s.ListSessions(10)
 	if err != nil || len(sessions) == 0 {
 		btnNew := menu.Data("➕ Sesi Baru", "cmd_new")
 		btnBack := menu.Data("⬅️ Kembali ke Menu", "main_menu")
@@ -62,7 +65,7 @@ func (h *Handler) buildSessionsMenu(page int) (string, *tele.ReplyMarkup) {
 		return "📂 <b>Riwayat Sesi Percakapan</b>\n\nBelum ada riwayat sesi yang tersimpan.", menu
 	}
 
-	currentConvID := h.session.GetConversationID()
+	currentConvID := s.GetConversationID()
 	var rows []tele.Row
 
 	var sb strings.Builder

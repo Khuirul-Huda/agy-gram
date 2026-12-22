@@ -11,18 +11,19 @@ import (
 
 // Session manages conversation state and active agent settings with bbolt persistence.
 type Session struct {
-	mu              sync.RWMutex
-	store           *storage.BoltStore
-	topicKey        string
-	topicSessions   sync.Map
-	conversationID  string
-	workspace       string
-	continueSession bool
-	mode            string
-	model           string
-	effort          string
-	language        string
+	mu                     sync.RWMutex
+	store                  *storage.BoltStore
+	topicKey               string
+	topicSessions          sync.Map
+	conversationID         string
+	workspace              string
+	continueSession        bool
+	mode                   string
+	model                  string
+	effort                 string
+	language               string
 	thinkingEnabled        bool
+	agent                  string
 	lastUserID             int64
 	lastDeliveredStepIndex int
 }
@@ -87,6 +88,9 @@ func (s *Session) load() {
 		s.language = state.Language
 	}
 	s.thinkingEnabled = state.ThinkingEnabled
+	if state.Agent != "" {
+		s.agent = state.Agent
+	}
 	if state.LastUserID != 0 {
 		s.lastUserID = state.LastUserID
 	}
@@ -107,6 +111,7 @@ func (s *Session) saveLocked() {
 		Effort:                 s.effort,
 		Language:               s.language,
 		ThinkingEnabled:        s.thinkingEnabled,
+		Agent:                  s.agent,
 		LastUserID:             s.lastUserID,
 		LastDeliveredStepIndex: s.lastDeliveredStepIndex,
 	}
@@ -153,8 +158,10 @@ func (s *Session) ForTopic(chatID int64, threadID int) domain.SessionManager {
 	if scoped.store != nil {
 		scoped.load()
 	}
-	s.topicSessions.Store(key, scoped)
-	return scoped
+	// Two updates from a new topic can get here together: keep the first
+	// instance, or one of them would save to a copy nobody reads again.
+	actual, _ := s.topicSessions.LoadOrStore(key, scoped)
+	return actual.(domain.SessionManager)
 }
 
 // GetConversationID returns the active Antigravity CLI conversation ID.
@@ -280,6 +287,30 @@ func (s *Session) SetLanguage(lang string) {
 	s.saveLocked()
 }
 
+// GetAgent returns the agent this topic talks to ("" means the default agent).
+func (s *Session) GetAgent() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.agent
+}
+
+// SetAgent switches the topic to another agent and starts a fresh conversation,
+// since a conversation id belongs to one agent.
+func (s *Session) SetAgent(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.agent == name {
+		return
+	}
+	s.agent = name
+	s.conversationID = ""
+	s.continueSession = false
+	s.lastDeliveredStepIndex = 0
+	s.model = ""
+	s.effort = ""
+	s.saveLocked()
+}
+
 // IsThinkingEnabled returns whether verbose thinking is enabled.
 func (s *Session) IsThinkingEnabled() bool {
 	s.mu.RLock()
@@ -374,6 +405,11 @@ func (s *Session) SwitchSession(convID string) error {
 	}
 	if st.Effort != "" {
 		s.effort = st.Effort
+	}
+	// A conversation belongs to the agent that holds it: switching to it must
+	// switch the agent too, or another agent would get its id.
+	if st.Agent != "" {
+		s.agent = st.Agent
 	}
 	s.saveLocked()
 

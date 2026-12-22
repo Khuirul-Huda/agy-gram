@@ -55,7 +55,7 @@ func TestFormatPermissionRequest(t *testing.T) {
 		Agent: "Claude Code", Title: "Run tests", Command: "rm -rf <build>", Risky: true, RiskReason: "rm with recursive or force flags",
 		Paths: []string{"/w/a.go"},
 	}, "en")
-	for _, want := range []string{"Claude Code asks for permission", "rm -rf &lt;build&gt;", "/w/a.go", "Risky command"} {
+	for _, want := range []string{"Claude Code asks for permission", "rm -rf &lt;build&gt;", "/w/a.go", "Risky"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in:\n%s", want, text)
 		}

@@ -1,7 +1,7 @@
-# AGY-Gram 🤖⚡
+# Agent-Gram (formerly AGY-Gram) 🤖⚡
 
 <p align="center">
-  <strong>The Ultra-Lightweight Telegram Bridge for Google Antigravity CLI (<code>agy</code>)</strong><br>
+  <strong>The Ultra-Lightweight Telegram Bridge for coding agents: Antigravity (<code>agy</code>), Claude Code, Codex, OpenCode, DeepSeek and any ACP agent</strong><br>
   Control your AI coding agent from your phone via text or voice, watch live tool progress in-place, and manage multiple projects seamlessly.
 </p>
 
@@ -40,7 +40,7 @@ It is purpose-built as a first-class companion for **Google Antigravity CLI (`ag
   * Zero message spam — the live progress card seamlessly morphs into the final response upon completion.
 * 👥 **Telegram Forum Topics Mode:**
   * Full support for Telegram Supergroup Forum Topics.
-  * Multi-project isolation: each topic thread automatically retains its own conversation history, active workspace directory, and AI model settings.
+  * Multi-project isolation: each topic thread automatically retains its own conversation history, active workspace directory, agent, mode, model and effort, and runs its turns alongside other topics (up to `MAX_CONCURRENT_TURNS`). `/new`, `/effort`, `/sessions` and the menus act on the topic they are used in; language and thinking display are bot-wide.
 * 🔗 **Smart Markdown & File Link Converter:**
   * Translates `file://` URIs and code symbols into clean monospaced Telegram elements (`<code>filename.go</code>`), eliminating raw, broken markdown syntax.
 * 🔘 **Interactive Confirmation & Choice Buttons:**
@@ -51,6 +51,36 @@ It is purpose-built as a first-class companion for **Google Antigravity CLI (`ag
   * Real-time inspection of your remaining Antigravity model quotas and weekly reset schedules.
 * 🛡️ **Robust Process Group Isolation:**
   * Launches `agy` with POSIX `Setpgid: true` process group isolation. Cancelling via `/stop` or turn timeouts terminates all child processes cleanly with zero orphaned zombies.
+
+---
+
+## 🧩 Agents
+
+Agent-Gram talks to coding agents through the [Agent Client Protocol](https://agentclientprotocol.com) (ACP). Every forum topic picks its own agent with `/agent`, so one topic can run Claude Code while another runs Codex.
+
+| Agent | Preset name | Install | Sign-in |
+| :--- | :--- | :--- | :--- |
+| Antigravity | `agy` | [antigravity.google](https://antigravity.google) | `agy` login. `AGY_RUNNER=acp` uses `agy acp`; the default stays `agy -p` |
+| Claude Code | `claude` | `npm i -g @agentclientprotocol/claude-agent-acp` | `claude` login, or `ANTHROPIC_API_KEY` |
+| Codex | `codex` | `npm i -g @agentclientprotocol/codex-acp` | ChatGPT login (`codex login`) or `OPENAI_API_KEY` |
+| OpenCode | `opencode` | `npm i -g opencode-ai` | `opencode auth login` (any provider, DeepSeek included) |
+| DeepSeek | `deepseek` | same as Claude Code | `DEEPSEEK_API_KEY` ([DeepSeek's Claude Code setup](https://api-docs.deepseek.com/guides/agent_integrations/claude_code)) |
+| Gemini CLI | `gemini` | `npm i -g @google/gemini-cli` | `gemini` login |
+| GitHub Copilot | `copilot` / `copilot-print` | `npm i -g @github/copilot` | `copilot` login |
+| Anything else | your name | set `AGENT_<NAME>_COMMAND` | |
+
+```ini
+AGENTS=claude,codex,opencode,deepseek,agy
+DEEPSEEK_API_KEY=sk-...
+```
+
+* **Permissions:** an agent's permission prompt becomes Allow / Always / Deny buttons in the topic. Unanswered prompts are denied after `PERMISSION_TIMEOUT_SECONDS`. "Always" is never offered for a command the guard flags.
+* **Modes:** `/mode auto | accept-edits | plan`. In `auto` (the default) Claude Code, DeepSeek, Codex and OpenCode run in a mode where they ask before acting, and Agent-Gram answers for you: commands the safety guard finds safe are allowed once without a button. Risky commands, files outside the topic's workspace (`~/.ssh`, `/etc`, `../other-repo`) and `PROTECTED_PATHS` come to you as buttons. `accept-edits` lets the agent edit files but asks before commands; `plan` only plans. Agent mode ids: Claude Code `default`/`acceptEdits`/`plan`, Codex `read-only`/`workspace-write`/`read-only`, OpenCode `build`/`accept-edits`/`plan`.
+* **OpenCode** runs every command without asking unless told otherwise, so the preset passes ask permissions (and an `accept-edits` agent) through `OPENCODE_CONFIG_CONTENT`. Your own provider and model settings in `opencode.json` still apply. To replace the preset's settings, set `AGENT_OPENCODE_ENV=OPENCODE_CONFIG_CONTENT=...`.
+* **Guard limits:** the guard reads command text. It is a safety net, not a sandbox: a command it doesn't recognise as risky runs in `auto`, and so does network access such as `curl` or a web fetch, which a hostile page or file could use to send data out. Use `accept-edits` or `plan` when the agent reads content you don't trust. If an agent runs a risky command without asking (agy, Gemini and Copilot keep their own permission modes), the guard stops the turn and, if the command is still running, restarts the agent (`AGY_RISKY_COMMANDS=block`, the default; `warn` only tells you).
+* **Models:** `/model` lists what the topic's agent offers; `/model <id>` sets any other.
+* **One login per agent, yours:** Agent-Gram starts the agents' own CLIs on your machine and never touches their tokens. Each agent stays signed in to your own account, under that agent's terms.
+* **Switching** an agent starts a new conversation in that topic.
 
 ---
 
@@ -94,6 +124,7 @@ Antigravity CLI
 | **`/start`** or **`/menu`** | Open the interactive graphical control panel dashboard. |
 | **`/help`** | View complete user guide and syntax documentation. |
 | **`/new`** | Reset active session memory and start a fresh conversation. |
+| **`/agent [name]`** | Pick this topic's agent (agy, claude, codex, opencode, deepseek, ...). |
 | **`/status`** | Real-time host hardware metrics (CPU, RAM, ZRAM Swap, SSD) and runner state. |
 | **`/usage`** | Check current Antigravity token quotas, model buckets, and reset windows. |
 | **`/mode [auto\|plan\|accept-edits]`** | Switch execution mode (`auto`, `plan`, or `accept-edits`). |
@@ -208,6 +239,8 @@ pm2 save
 ### 3. Makefile Utilities
 
 * `make test` : Run unit tests across all packages.
+* `make e2e-agents && make e2e` : Install Claude Code, Codex and OpenCode (in `.e2e-agents/`) and run the end-to-end tests: the real agents against a local mock model, plus the whole bot against a fake Telegram API. No API keys needed.
+* `make e2e-live` : Run OpenCode on a real free model (OpenCode Zen, no account needed) through the whole bot, with the fake Telegram API. `LIVE_MODEL=` picks another model. Free models can be slow, so this is not part of CI.
 * `make build` : Recompile standalone binary.
 * `make pm2-restart` : Recompile binary and reload the PM2 service.
 * `make pm2-stop` : Gracefully stop the PM2 process.

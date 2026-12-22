@@ -34,7 +34,7 @@ type botDependencies struct {
 func main() {
 	setupLogger()
 
-	slog.Info("Initializing AGY-Gram bridge service...")
+	slog.Info("Initializing Agent-Gram bridge service...")
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -56,36 +56,12 @@ func main() {
 	if cfg.AgySkipPermissions {
 		slog.Warn("AGY_SKIP_PERMISSIONS is on: agy will run every tool without asking. Only the command guard stands in the way.")
 	}
-	newAgyRunner := func() *agent.Runner {
-		return agent.NewRunner(cfg.AgyBinPath, cfg.AgyWorkingDir, cfg.AgyTimeout,
-			agent.WithSkipPermissions(cfg.AgySkipPermissions),
-			agent.WithCommandGuard(guard, cfg.BlockRiskyCommands),
-		)
-	}
-	// With AGY_RUNNER=acp all topics share one "agy acp" process, each with its own session.
-	var agyACP *agent.ACPProcess
-	if cfg.AgyRunner == "acp" {
-		agyACP = agent.NewACPProcess(agent.ACPAgent{
-			Name: "agy", Title: "Antigravity", Command: cfg.AgyBinPath, Args: []string{"acp"}, StripProxy: true,
-		}, cfg.AgyWorkingDir)
-		defer agyACP.Close()
-		slog.Info("Driving agy over ACP (agy acp); permission prompts appear as Telegram buttons")
-	}
-	newAgyTopicRunner := func() domain.AgentRunner {
-		if agyACP == nil {
-			return newAgyRunner()
-		}
-		return agent.NewACPRunner(agyACP, cfg.AgyWorkingDir, cfg.AgyTimeout,
-			agent.WithACPGuard(guard, cfg.BlockRiskyCommands),
-			agent.WithPermissionTimeout(cfg.PermissionTimeout),
-			agent.WithFallback(newAgyRunner()), // agy usage and model list still come from the CLI
-		)
-	}
+	agents, factories, closeAgents := buildAgents(cfg, guard)
+	defer closeAgents()
 
-	// One runner per forum topic, so topics no longer wait on each other.
+	// One router per forum topic: each topic picks its agent and runs its own turns.
 	runner := agent.NewRunnerPool(func() domain.AgentRunner {
-		copilot := agent.NewCopilotRunner(cfg.CopilotBinPath, cfg.CopilotWorkingDir, cfg.AgyTimeout)
-		return agent.NewMultiRunner(newAgyTopicRunner(), copilot)
+		return agent.NewAgentRouter(agents, factories)
 	}, cfg.MaxConcurrentTurns)
 	session := agent.NewSession(cfg.AgyDefaultMode, cfg.AgyDefaultModel, cfg.VerboseThinking, store)
 	monitor := system.NewMonitor(runner)
@@ -120,7 +96,7 @@ func main() {
 	// Handle graceful shutdown in background
 	go handleGracefulShutdown(ctx, runner, telegramBot)
 
-	slog.Info("AGY-Gram is ready and listening for Telegram updates",
+	slog.Info("Agent-Gram is ready and listening for Telegram updates",
 		"working_dir", cfg.AgyWorkingDir,
 		"allowed_users_count", len(cfg.AllowedUserIDs),
 		"timeout", cfg.AgyTimeout.String(),
@@ -129,7 +105,7 @@ func main() {
 	// Start bot polling loop (blocks until stopped)
 	telegramBot.Start()
 
-	slog.Info("AGY-Gram service exited cleanly.")
+	slog.Info("Agent-Gram service exited cleanly.")
 }
 
 func initBotWithRetry(ctx context.Context, deps botDependencies) (*bot.Bot, error) {

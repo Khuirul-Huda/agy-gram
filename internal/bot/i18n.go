@@ -5,6 +5,8 @@ import (
 	"html"
 	"strings"
 	"time"
+
+	tele "gopkg.in/telebot.v3"
 )
 
 // Language helper functions returning localized strings based on "id" or "en".
@@ -70,7 +72,7 @@ func msgChoiceSelected(lang, choice string) string {
 
 func msgStart(lang string) string {
 	if lang == "en" {
-		return `🚀 <b>Welcome to AGY-Gram!</b>
+		return `🚀 <b>Welcome to Agent-Gram!</b>
 
 Telegram control bridge for Antigravity CLI on your local server.
 
@@ -88,7 +90,7 @@ Telegram control bridge for Antigravity CLI on your local server.
 Send any plain text message to interact directly with Antigravity CLI.`
 	}
 
-	return `🚀 <b>Selamat Datang di AGY-Gram!</b>
+	return `🚀 <b>Selamat Datang di Agent-Gram!</b>
 
 Jembatan kontrol Telegram untuk Antigravity CLI di server lokal Anda.
 
@@ -108,11 +110,11 @@ Kirimkan pesan teks biasa untuk langsung berinteraksi dengan Antigravity CLI.`
 
 func msgHelp(lang string) string {
 	if lang == "en" {
-		return `📖 <b>AGY-Gram User Guide</b>
+		return `📖 <b>Agent-Gram User Guide</b>
 
 1. <b>Send Any Message:</b>
-   Any regular message is directly executed by Antigravity CLI.
-   Chat sessions automatically continue (<code>-c</code>) until reset.
+   Any regular message goes to this topic's agent (Antigravity, Claude Code, Codex, OpenCode, ...).
+   The conversation continues until you reset it with <code>/new</code>.
 
 2. <b>Real-Time Streaming:</b>
    • Terminal commands (CMD) and file modifications (Diffs) executed by the agent are sent live.
@@ -122,6 +124,7 @@ func msgHelp(lang string) string {
    • If AI asks for confirmation (e.g. <code>[CONFIRM: Yes | No]</code>), clickable buttons appear automatically!
 
 4. <b>Runtime Settings:</b>
+   • <code>/agent</code> : Choose this topic's agent.
    • <code>/model</code> : Choose AI model.
    • <code>/effort</code> : Adjust reasoning effort.
    • <code>/usage</code> : Check quota and rate limits.
@@ -129,11 +132,11 @@ func msgHelp(lang string) string {
    • <code>/status</code> : System resources and agent metrics.`
 	}
 
-	return `📖 <b>Panduan Penggunaan AGY-Gram</b>
+	return `📖 <b>Panduan Penggunaan Agent-Gram</b>
 
 1. <b>Kirim Pesan Bebas:</b>
-   Setiap pesan teks yang dikirimkan langsung dieksekusi oleh Antigravity CLI.
-   Sesi chat otomatis bersambung (<code>-c</code>) hingga Anda meresetnya.
+   Setiap pesan teks dikirim ke agent topik ini (Antigravity, Claude Code, Codex, OpenCode, ...).
+   Percakapan bersambung sampai Anda meresetnya dengan <code>/new</code>.
 
 2. <b>Notifikasi Real-Time:</b>
    • Perintah terminal (CMD) dan perubahan file (Diff) yang dijalankan agent langsung dikirim secara real-time.
@@ -143,6 +146,7 @@ func msgHelp(lang string) string {
    • Jika AI meminta konfirmasi (misal: <code>[CONFIRM: Ya | Tidak]</code>), tombol otomatis muncul di Telegram!
 
 4. <b>Konfigurasi Runtime:</b>
+   • <code>/agent</code> : Pilih agent untuk topik ini.
    • <code>/model</code> : Pilih model AI.
    • <code>/effort</code> : Atur reasoning effort.
    • <code>/usage</code> : Cek kuota token & limit model AI.
@@ -205,4 +209,40 @@ func msgPermissionTimedOut(lang string) string {
 		return "⌛ No answer in time, so it was denied."
 	}
 	return "⌛ Tidak dijawab tepat waktu, jadi ditolak."
+}
+
+func msgAgentSwitched(lang, title string) string {
+	if lang == "en" {
+		return "✅ This topic now talks to <b>" + html.EscapeString(title) + "</b>. A new conversation starts with your next message."
+	}
+	return "✅ Topik ini sekarang memakai <b>" + html.EscapeString(title) + "</b>. Percakapan baru dimulai dari pesan berikutnya."
+}
+
+func msgStopFirst(lang string) string {
+	if lang == "en" {
+		return "⏳ Stop the running turn first (/stop)."
+	}
+	return "⏳ Hentikan dulu proses yang sedang berjalan (/stop)."
+}
+
+func msgUndoChanged(lang string) string {
+	if lang == "en" {
+		return "The changes are different now. Check them again."
+	}
+	return "Perubahannya sudah berbeda. Cek lagi daftarnya."
+}
+
+func msgRequestExpired(lang string) string {
+	if lang == "en" {
+		return "This request has expired."
+	}
+	return "Permintaan ini sudah kedaluwarsa."
+}
+
+// langOf is the interface language for c ("" before any session exists).
+func (h *Handler) langOf(c tele.Context) string {
+	if s := h.getSession(c); s != nil {
+		return s.GetLanguage()
+	}
+	return ""
 }

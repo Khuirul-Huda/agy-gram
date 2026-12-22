@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -83,18 +82,7 @@ func (p *ACPProcess) Close() {
 }
 
 func agentEnv(a ACPAgent) []string {
-	var env []string
-	for _, e := range os.Environ() {
-		upper := strings.ToUpper(e)
-		if strings.HasPrefix(upper, "TELEGRAM_BOT_TOKEN=") || strings.HasPrefix(upper, "TELEGRAM_PROXY=") {
-			continue
-		}
-		if a.StripProxy && (strings.HasPrefix(upper, "HTTP_PROXY=") || strings.HasPrefix(upper, "HTTPS_PROXY=") || strings.HasPrefix(upper, "ALL_PROXY=")) {
-			continue
-		}
-		env = append(env, e)
-	}
-	return append(env, a.Env...)
+	return append(childEnv(a.StripProxy), a.Env...)
 }
 
 func lastLine(s string) string {
@@ -114,12 +102,15 @@ type ACPRunner struct {
 	guard             domain.CommandChecker
 	blockRisky        bool
 	fallback          domain.AgentRunner // answers usage questions when set (agy print runner)
+	modeAliases       map[string]string  // bridge mode name -> agent mode id
+	bridgeApprove     map[string]bool    // bridge modes in which the bridge answers safe permission requests
 
 	mu      sync.Mutex
 	conn    *acp.Conn
 	setup   *acp.SessionSetup
 	cwd     string
-	mode    string
+	mode    string // bridge mode last applied
+	modeID  string // the agent's mode id it was applied as
 	model   string
 	effort  string
 	running bool
@@ -143,6 +134,25 @@ func WithPermissionTimeout(d time.Duration) ACPRunnerOption {
 // WithFallback answers GetUsage (and models, when the agent lists none) from another runner.
 func WithFallback(f domain.AgentRunner) ACPRunnerOption {
 	return func(r *ACPRunner) { r.fallback = f }
+}
+
+// WithModeAliases maps bridge mode names (auto, accept-edits, plan) to the agent's mode ids.
+func WithModeAliases(aliases map[string]string) ACPRunnerOption {
+	return func(r *ACPRunner) { r.modeAliases = aliases }
+}
+
+// WithBridgeApproval makes the bridge answer the agent's permission requests
+// itself in the given bridge modes: requests the guard finds safe are allowed
+// once without asking, risky ones still go to the user. Paired with an agent
+// mode that asks before every command, this is how "auto" keeps the guard in
+// front of commands instead of noticing them after they started.
+func WithBridgeApproval(modes ...string) ACPRunnerOption {
+	return func(r *ACPRunner) {
+		r.bridgeApprove = map[string]bool{}
+		for _, m := range modes {
+			r.bridgeApprove[m] = true
+		}
+	}
 }
 
 // NewACPRunner creates a runner for one topic on a shared agent process.
@@ -199,7 +209,7 @@ func (r *ACPRunner) Execute(ctx context.Context, opts domain.PromptOptions) (str
 	turn := newACPTurn(turnCtx, r, opts, cancel)
 	setup, err := r.ensureSession(turnCtx, conn, opts, turn)
 	if err != nil {
-		return "", fmt.Errorf("%s session: %w", r.proc.agent.Title, err)
+		return "", r.explain("session", err)
 	}
 	r.applySettings(turnCtx, conn, setup, opts)
 
@@ -207,9 +217,13 @@ func (r *ACPRunner) Execute(ctx context.Context, opts domain.PromptOptions) (str
 		res *acp.PromptResult
 		err error
 	}
+	// The prompt call outlives turnCtx so a cancelled turn can still end
+	// cleanly; promptCancel stops waiting for it once Execute returns.
+	promptCtx, promptCancel := context.WithCancel(context.Background())
+	defer promptCancel()
 	done := make(chan promptResult, 1)
 	go func() {
-		res, err := conn.Prompt(context.Background(), setup.SessionID, []acp.ContentBlock{{Type: "text", Text: opts.Prompt}})
+		res, err := conn.Prompt(promptCtx, setup.SessionID, []acp.ContentBlock{{Type: "text", Text: opts.Prompt}})
 		done <- promptResult{res, err}
 	}()
 
@@ -221,12 +235,20 @@ func (r *ACPRunner) Execute(ctx context.Context, opts domain.PromptOptions) (str
 		_ = conn.Cancel(setup.SessionID)
 		select {
 		case result = <-done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(cancelGrace):
 			result = promptResult{err: turnCtx.Err()}
 		}
 	}
 
 	if blocked := turn.blockedErr(); blocked != nil {
+		// session/cancel asks the agent to stop, but the command runs in the
+		// agent's own process tree. If it is still running, stop the agent
+		// (it starts again on the next turn).
+		if !turn.waitToolEnd(turn.blockedToolID(), blockStopWait) {
+			slog.Warn("Blocked command still running after cancel, stopping the agent",
+				"agent", r.proc.agent.Name, "command", blocked.Command)
+			r.proc.Close()
+		}
 		return "", blocked
 	}
 	if errors.Is(turnCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
@@ -236,7 +258,7 @@ func (r *ACPRunner) Execute(ctx context.Context, opts domain.PromptOptions) (str
 		if turnCtx.Err() != nil {
 			return "", domain.ErrExecutionCancelled
 		}
-		return "", fmt.Errorf("%s: %w", r.proc.agent.Title, result.err)
+		return "", r.explain("", result.err)
 	}
 
 	switch result.res.StopReason {
@@ -257,6 +279,19 @@ func (r *ACPRunner) Execute(ctx context.Context, opts domain.PromptOptions) (str
 		output = "(No output returned by agent)"
 	}
 	return output, nil
+}
+
+// explain names the agent in an error and turns "authentication required" into
+// something the user can act on.
+func (r *ACPRunner) explain(what string, err error) error {
+	var rpcErr *acp.RPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code == acp.CodeAuthRequired {
+		return fmt.Errorf("%s is not signed in on the server: run it once in a shell as the bot's user and log in, or set its API key (%w)", r.proc.agent.Title, err)
+	}
+	if what != "" {
+		return fmt.Errorf("%s %s: %w", r.proc.agent.Title, what, err)
+	}
+	return fmt.Errorf("%s: %w", r.proc.agent.Title, err)
 }
 
 // ensureSession reuses the topic's session, reopens a stored one, or creates a new one.
@@ -296,7 +331,7 @@ func (r *ACPRunner) ensureSession(ctx context.Context, conn *acp.Conn, opts doma
 
 	r.mu.Lock()
 	r.conn, r.setup, r.cwd = conn, setup, cwd
-	r.mode, r.model, r.effort = "", "", ""
+	r.mode, r.modeID, r.model, r.effort = "", "", "", ""
 	r.mu.Unlock()
 
 	r.proc.rememberModels(setup)
@@ -313,9 +348,17 @@ func (r *ACPRunner) applySettings(ctx context.Context, conn *acp.Conn, setup *ac
 	r.mu.Unlock()
 
 	if opts.Mode != "" && opts.Mode != mode {
-		if id, ok := setup.MatchMode(opts.Mode); ok {
+		want := opts.Mode
+		if alias, ok := r.modeAliases[want]; ok {
+			want = alias
+		}
+		if id, ok := setup.MatchMode(want); ok {
 			if err := conn.SetMode(ctx, setup, id); err != nil {
 				slog.Warn("Agent refused mode change", "agent", r.proc.agent.Name, "mode", id, "error", err)
+			} else {
+				r.mu.Lock()
+				r.modeID = id
+				r.mu.Unlock()
 			}
 		} else {
 			slog.Info("Agent has no matching mode, keeping its default", "agent", r.proc.agent.Name, "mode", opts.Mode, "offered", setup.ModeIDs())
@@ -442,9 +485,11 @@ type acpTurn struct {
 	thought   strings.Builder
 	tools     map[string]*acp.ToolCall
 	emitted   map[string]bool
-	approved  map[string]bool
+	approved  map[string]bool // tool calls the user already decided on
+	asked     map[string]bool // tool calls (and commands) a permission request was made for
 	warned    map[string]bool
 	blocked   *domain.BlockedCommandError
+	blockedID string
 }
 
 func newACPTurn(ctx context.Context, r *ACPRunner, opts domain.PromptOptions, cancel context.CancelFunc) *acpTurn {
@@ -453,6 +498,7 @@ func newACPTurn(ctx context.Context, r *ACPRunner, opts domain.PromptOptions, ca
 		tools:    map[string]*acp.ToolCall{},
 		emitted:  map[string]bool{},
 		approved: map[string]bool{},
+		asked:    map[string]bool{},
 		warned:   map[string]bool{},
 	}
 }
@@ -461,6 +507,33 @@ func (t *acpTurn) text() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.out.String()
+}
+
+// cancelGrace is how long a cancelled turn waits for the agent to end it.
+var cancelGrace = 10 * time.Second
+
+// blockStopWait is how long a blocked command may take to end after session/cancel.
+var blockStopWait = 3 * time.Second
+
+func (t *acpTurn) blockedToolID() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.blockedID
+}
+
+// waitToolEnd waits until a tool call is reported completed or failed.
+func (t *acpTurn) waitToolEnd(id string, wait time.Duration) bool {
+	deadline := time.Now().Add(wait)
+	for {
+		t.mu.Lock()
+		tc := t.tools[id]
+		ended := tc == nil || tc.Status == "completed" || tc.Status == "failed"
+		t.mu.Unlock()
+		if ended || time.Now().After(deadline) {
+			return ended
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func (t *acpTurn) blockedErr() *domain.BlockedCommandError {
@@ -501,6 +574,15 @@ func (t *acpTurn) OnUpdate(u acp.SessionUpdate) {
 
 	case "tool_call", "tool_call_update":
 		t.onTool(u)
+
+	case "current_mode_update":
+		// The agent changed its own mode (Claude Code leaves plan mode when the
+		// user accepts a plan). The topic's mode is applied again next turn.
+		t.r.mu.Lock()
+		if u.CurrentModeID != t.r.modeID {
+			t.r.mode, t.r.modeID = "", ""
+		}
+		t.r.mu.Unlock()
 	}
 }
 
@@ -534,7 +616,7 @@ func (t *acpTurn) onTool(u acp.SessionUpdate) {
 	t.mu.Unlock()
 
 	running := snapshot.Status == "in_progress" || snapshot.Status == "completed"
-	if snapshot.Kind == "execute" && running && !approved {
+	if snapshot.Kind == "execute" && running && !approved && t.ctx.Err() == nil {
 		if cmd := toolCommand(snapshot); cmd != "" && t.r.guard != nil {
 			if risky, reason := t.r.guard.Check(cmd); risky {
 				t.onRiskyRun(snapshot.ToolCallID, cmd, reason)
@@ -545,7 +627,12 @@ func (t *acpTurn) onTool(u acp.SessionUpdate) {
 	t.maybeEmit(snapshot)
 }
 
-// onRiskyRun handles a risky command the agent started without asking.
+// riskyGrace is how long a risky command marked as running may wait for its
+// permission request: some agents (Codex) report the call as in_progress
+// first and ask right after.
+var riskyGrace = 1500 * time.Millisecond
+
+// onRiskyRun handles a risky command the agent seems to run without asking.
 func (t *acpTurn) onRiskyRun(id, cmd, reason string) {
 	t.mu.Lock()
 	if t.warned[id] {
@@ -553,16 +640,34 @@ func (t *acpTurn) onRiskyRun(id, cmd, reason string) {
 		return
 	}
 	t.warned[id] = true
-	if t.r.blockRisky && t.blocked == nil {
-		t.blocked = &domain.BlockedCommandError{Command: cmd, Reason: reason}
+	t.mu.Unlock()
+
+	time.AfterFunc(riskyGrace, func() {
+		t.mu.Lock()
+		if t.decidedLocked(id, cmd) || t.ctx.Err() != nil {
+			t.mu.Unlock()
+			return
+		}
+		if !t.r.blockRisky {
+			t.mu.Unlock()
+			if t.opts.OnRiskyCommand != nil {
+				t.opts.OnRiskyCommand(cmd, reason)
+			}
+			return
+		}
+		if t.blocked == nil {
+			t.blocked = &domain.BlockedCommandError{Command: cmd, Reason: reason}
+			t.blockedID = id
+		}
 		t.mu.Unlock()
 		t.cancel() // Execute sends session/cancel and returns the block
-		return
-	}
-	t.mu.Unlock()
-	if !t.r.blockRisky && t.opts.OnRiskyCommand != nil {
-		t.opts.OnRiskyCommand(cmd, reason)
-	}
+	})
+}
+
+// decidedLocked reports whether the user was asked about this tool call (by id,
+// or by command when an agent uses another id in its request). Callers hold t.mu.
+func (t *acpTurn) decidedLocked(id, cmd string) bool {
+	return t.approved[id] || t.asked[id] || (cmd != "" && t.asked["cmd:"+cmd])
 }
 
 // maybeEmit reports a tool call to the live card once it has enough detail.
@@ -573,7 +678,15 @@ func (t *acpTurn) maybeEmit(tc acp.ToolCall) {
 	var ev domain.ToolEvent
 	switch tc.Kind {
 	case "execute":
-		cmd := toolCommand(tc)
+		cmd := inputCommand(tc)
+		if cmd == "" {
+			// Some agents send the command only in a later update; the title
+			// ("Terminal", or the command itself) is used once the call ends.
+			if tc.Status != "completed" && tc.Status != "failed" {
+				return
+			}
+			cmd = toolCommand(tc)
+		}
 		if cmd == "" {
 			return
 		}
@@ -621,19 +734,32 @@ func (t *acpTurn) maybeEmit(tc acp.ToolCall) {
 
 // OnPermission implements acp.Handler: it asks the user through PromptOptions.OnPermission.
 func (t *acpTurn) OnPermission(connCtx context.Context, req acp.PermissionRequest) acp.PermissionOutcome {
-	cmd := toolCommand(req.ToolCall)
-	if cmd == "" && req.ToolCall.Kind == "" {
-		// Updates may have carried the details; fall back to what we saw.
+	// Updates may have carried details the request leaves out (the command,
+	// the kind): fill them in from what we saw.
+	if inputCommand(req.ToolCall) == "" || req.ToolCall.Kind == "" {
 		t.mu.Lock()
 		if seen := t.tools[req.ToolCall.ToolCallID]; seen != nil {
-			req.ToolCall.Kind = seen.Kind
+			if req.ToolCall.Kind == "" {
+				req.ToolCall.Kind = seen.Kind
+			}
 			if req.ToolCall.Title == "" {
 				req.ToolCall.Title = seen.Title
 			}
-			cmd = toolCommand(*seen)
+			if len(req.ToolCall.RawInput) == 0 || inputCommand(req.ToolCall) == "" {
+				if inputCommand(*seen) != "" {
+					req.ToolCall.RawInput = seen.RawInput
+				}
+			}
+			if len(req.ToolCall.Locations) == 0 {
+				req.ToolCall.Locations = seen.Locations
+			}
 		}
 		t.mu.Unlock()
 	}
+	cmd := toolCommand(req.ToolCall)
+	// A shell call whose command we only know from its title ("Terminal")
+	// cannot be checked, so the bridge never answers it by itself.
+	unchecked := req.ToolCall.Kind == "execute" && inputCommand(req.ToolCall) == ""
 
 	dreq := domain.PermissionRequest{
 		Agent:    t.r.proc.agent.Title,
@@ -648,8 +774,37 @@ func (t *acpTurn) OnPermission(connCtx context.Context, req acp.PermissionReques
 	if _, diff := toolDiff(req.ToolCall); diff != "" {
 		dreq.Diff = diff
 	}
-	if cmd != "" && t.r.guard != nil {
-		dreq.Risky, dreq.RiskReason = t.r.guard.Check(cmd)
+	if t.r.guard != nil {
+		if cmd != "" {
+			dreq.Risky, dreq.RiskReason = t.r.guard.Check(cmd)
+		}
+		// Protected paths count as risky too.
+		for _, p := range dreq.Paths {
+			if dreq.Risky {
+				break
+			}
+			if risky, reason := t.r.guard.Check(p); risky && strings.HasPrefix(reason, "touches protected path") {
+				dreq.Risky, dreq.RiskReason = true, reason
+			}
+		}
+	}
+	// So does any file outside the topic's workspace (reading ~/.ssh is as
+	// much a risk as writing it): the bridge never answers those by itself.
+	if !dreq.Risky {
+		t.r.mu.Lock()
+		cwd := t.r.cwd
+		t.r.mu.Unlock()
+		for _, p := range dreq.Paths {
+			if outsideDir(cwd, p) {
+				dreq.Risky, dreq.RiskReason = true, "file outside the workspace: "+p
+				break
+			}
+		}
+		if !dreq.Risky && cmd != "" {
+			if p := commandPathOutside(cmd, cwd); p != "" {
+				dreq.Risky, dreq.RiskReason = true, "command reaches outside the workspace: "+p
+			}
+		}
 	}
 	for _, o := range req.Options {
 		// Never offer "always allow" for a command the guard flags.
@@ -668,6 +823,24 @@ func (t *acpTurn) OnPermission(connCtx context.Context, req acp.PermissionReques
 		return acp.PermissionOutcome{Cancelled: true}
 	}
 
+	t.mu.Lock()
+	t.asked[req.ToolCall.ToolCallID] = true
+	if cmd != "" {
+		t.asked["cmd:"+cmd] = true
+	}
+	t.mu.Unlock()
+
+	if t.r.bridgeApprove[t.opts.Mode] && !dreq.Risky && !unchecked {
+		for _, o := range req.Options {
+			if o.Kind == "allow_once" {
+				t.mu.Lock()
+				t.approved[req.ToolCall.ToolCallID] = true
+				t.mu.Unlock()
+				return acp.PermissionOutcome{OptionID: o.OptionID}
+			}
+		}
+	}
+
 	if t.opts.OnPermission == nil {
 		return deny()
 	}
@@ -679,13 +852,16 @@ func (t *acpTurn) OnPermission(connCtx context.Context, req acp.PermissionReques
 	defer stop()
 
 	chosen := t.opts.OnPermission(ctx, dreq)
+
+	// Once the user has decided, the guard leaves this tool call alone: an
+	// allowed command was approved on purpose, a denied one does not run (some
+	// agents still mark it in_progress or completed while declining it).
+	t.mu.Lock()
+	t.approved[req.ToolCall.ToolCallID] = true
+	t.mu.Unlock()
+
 	for _, o := range dreq.Options {
 		if o.ID == chosen && chosen != "" {
-			if o.IsAllow() {
-				t.mu.Lock()
-				t.approved[req.ToolCall.ToolCallID] = true
-				t.mu.Unlock()
-			}
 			return acp.PermissionOutcome{OptionID: o.ID}
 		}
 	}
@@ -695,8 +871,64 @@ func (t *acpTurn) OnPermission(connCtx context.Context, req acp.PermissionReques
 	return deny()
 }
 
-// toolCommand pulls a shell command out of a tool call's raw input or title.
+// outsideDir reports whether path lies outside dir. Relative paths are inside.
+func outsideDir(dir, path string) bool {
+	if dir == "" || path == "" || !filepath.IsAbs(path) {
+		return false
+	}
+	rel, err := filepath.Rel(dir, filepath.Clean(path))
+	return err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// systemPrefixes are paths outside a workspace that commands commonly use
+// without touching anyone's files: programs, libraries and scratch space.
+var systemPrefixes = []string{"/usr/", "/bin/", "/sbin/", "/lib", "/opt/", "/tmp/", "/var/tmp/", "/dev/null", "/dev/stdout", "/dev/stderr", "/proc/self/"}
+
+// commandPathOutside returns the first path a command names that lies outside
+// dir: home-relative paths, absolute paths and .. escapes, apart from
+// systemPrefixes. It reads the command's words, so it can miss paths built at
+// run time; it only decides when the bridge asks the user instead of answering.
+func commandPathOutside(cmd, dir string) string {
+	for _, word := range strings.Fields(strings.NewReplacer("'", " ", "\"", " ", "=", " ", ">", " ", "<", " ", ";", " ", "|", " ", "&", " ", "(", " ", ")", " ").Replace(cmd)) {
+		lower := strings.ToLower(word)
+		switch {
+		case strings.HasPrefix(word, "~"), strings.HasPrefix(lower, "$home"), strings.HasPrefix(lower, "${home}"):
+			return word
+		case strings.HasPrefix(word, "/"):
+			clean := filepath.Clean(word)
+			system := false
+			for _, prefix := range systemPrefixes {
+				if strings.HasPrefix(clean+"/", prefix) || strings.HasPrefix(clean, prefix) {
+					system = true
+					break
+				}
+			}
+			if !system && outsideDir(dir, clean) {
+				return word
+			}
+		case strings.Contains(word, ".."):
+			if dir != "" && outsideDir(dir, filepath.Join(dir, word)) {
+				return word
+			}
+		}
+	}
+	return ""
+}
+
+// toolCommand pulls a shell command out of a tool call's raw input or, for
+// execute calls, its title.
 func toolCommand(tc acp.ToolCall) string {
+	if cmd := inputCommand(tc); cmd != "" {
+		return cmd
+	}
+	if tc.Kind == "execute" {
+		return strings.TrimSpace(strings.Trim(tc.Title, "`"))
+	}
+	return ""
+}
+
+// inputCommand reads the command from a tool call's raw input only.
+func inputCommand(tc acp.ToolCall) string {
 	if len(tc.RawInput) > 0 {
 		var in map[string]json.RawMessage
 		if json.Unmarshal(tc.RawInput, &in) == nil {
@@ -719,9 +951,6 @@ func toolCommand(tc acp.ToolCall) string {
 				}
 			}
 		}
-	}
-	if tc.Kind == "execute" {
-		return strings.TrimSpace(strings.Trim(tc.Title, "`"))
 	}
 	return ""
 }
