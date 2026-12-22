@@ -197,7 +197,7 @@ func (b *Bot) registerRoutes() {
 	b.teleBot.Handle(&tele.Btn{Unique: "mode_set"}, b.handler.HandleSetModeCallback)
 	b.teleBot.Handle(&tele.Btn{Unique: "thinking_menu"}, func(c tele.Context) error {
 		_ = c.Respond()
-		text, menu := b.handler.buildThinkingMenu()
+		text, menu := b.handler.buildThinkingMenu(b.handler.getSession(c))
 		return safeEdit(c, text, menu, tele.ModeHTML)
 	})
 	b.teleBot.Handle(&tele.Btn{Unique: "thinking_set"}, b.handler.HandleSetThinkingCallback)

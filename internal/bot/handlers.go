@@ -217,38 +217,38 @@ func (h *Handler) HandleStart(c tele.Context) error {
 
 // HandleMenu renders the central interactive control panel dashboard.
 func (h *Handler) HandleMenu(c tele.Context) error {
-	text, menu := h.buildMainMenu()
+	text, menu := h.buildMainMenu(h.getSession(c))
 	return c.Send(text, menu, tele.ModeHTML)
 }
 
 // HandleMenuCallback refreshes or navigates back to the main menu.
 func (h *Handler) HandleMenuCallback(c tele.Context) error {
 	_ = c.Respond()
-	text, menu := h.buildMainMenu()
+	text, menu := h.buildMainMenu(h.getSession(c))
 	return safeEdit(c, text, menu, tele.ModeHTML)
 }
 
-func (h *Handler) buildMainMenu() (string, *tele.ReplyMarkup) {
-	currentMode := h.session.GetMode()
+func (h *Handler) buildMainMenu(s domain.SessionManager) (string, *tele.ReplyMarkup) {
+	currentMode := s.GetMode()
 	if currentMode == "" {
 		currentMode = "auto"
 	}
-	currentModel := h.session.GetModel()
+	currentModel := s.GetModel()
 	if currentModel == "" {
 		currentModel = "default"
 	}
-	currentEffort := h.session.GetEffort()
+	currentEffort := s.GetEffort()
 	if currentEffort == "" {
 		currentEffort = "default"
 	}
 	thinkingStatus := "OFF"
-	if h.session.IsThinkingEnabled() {
+	if s.IsThinkingEnabled() {
 		thinkingStatus = "ON"
 	}
 
 	sessionStatus := "Baru (Fresh)"
-	if h.session.ShouldContinue() {
-		convID := h.session.GetConversationID()
+	if s.ShouldContinue() {
+		convID := s.GetConversationID()
 		if convID != "" {
 			shortID := convID
 			if len(shortID) > 8 {
@@ -260,7 +260,7 @@ func (h *Handler) buildMainMenu() (string, *tele.ReplyMarkup) {
 		}
 	}
 
-	currentWs := h.workspaceFor(h.session)
+	currentWs := h.workspaceFor(s)
 
 	text := fmt.Sprintf(`🎮 <b>Agent-Gram Control Panel</b>
 
@@ -334,40 +334,42 @@ func (h *Handler) HandleRestart(c tele.Context) error {
 
 // HandleNewCallback resets the conversation session and refreshes menu.
 func (h *Handler) HandleNewCallback(c tele.Context) error {
+	s := h.getSession(c)
 	_ = c.Respond(&tele.CallbackResponse{Text: "Sesi percakapan berhasil direset."})
-	h.session.Reset()
-	text, menu := h.buildMainMenu()
+	s.Reset()
+	text, menu := h.buildMainMenu(h.getSession(c))
 	return safeEdit(c, text, menu, tele.ModeHTML)
 }
 
 // HandleStatusCallback renders status into the message.
 func (h *Handler) HandleStatusCallback(c tele.Context) error {
+	s := h.getSession(c)
 	_ = c.Respond()
 	status, err := h.monitor.Collect()
 	if err != nil {
 		return c.Send(fmt.Sprintf("❌ Gagal membaca status: %v", err))
 	}
 
-	mode := h.session.GetMode()
+	mode := s.GetMode()
 	if mode == "" {
 		mode = "auto"
 	}
-	model := h.session.GetModel()
+	model := s.GetModel()
 	if model == "" {
 		model = "default (CLI config)"
 	}
-	effort := h.session.GetEffort()
+	effort := s.GetEffort()
 	if effort == "" {
 		effort = "default"
 	}
 
 	sessionStatus := "Baru (Fresh)"
-	if h.session.ShouldContinue() {
+	if s.ShouldContinue() {
 		sessionStatus = "Aktif (Continue)"
 	}
 
 	thinkingStatus := "OFF"
-	if h.session.IsThinkingEnabled() {
+	if s.IsThinkingEnabled() {
 		thinkingStatus = "ON"
 	}
 
@@ -427,7 +429,8 @@ func (h *Handler) HandleStopCallback(c tele.Context) error {
 
 // HandleHelp displays available commands and usage guide with quick action buttons.
 func (h *Handler) HandleHelp(c tele.Context) error {
-	lang := h.session.GetLanguage()
+	s := h.getSession(c)
+	lang := s.GetLanguage()
 	menu := &tele.ReplyMarkup{}
 	btnMenu := menu.Data("🎮 Panel Kontrol", "main_menu")
 	btnStatus := menu.Data("📊 Status Server", "cmd_status")
@@ -437,34 +440,36 @@ func (h *Handler) HandleHelp(c tele.Context) error {
 
 // HandleNew resets the agent conversation context.
 func (h *Handler) HandleNew(c tele.Context) error {
-	h.session.Reset()
-	lang := h.session.GetLanguage()
+	s := h.getSession(c)
+	s.Reset()
+	lang := s.GetLanguage()
 	return c.Send(msgNewSession(lang), tele.ModeHTML)
 }
 
 // HandleStatus reports host server hardware resources and agent status.
 func (h *Handler) HandleStatus(c tele.Context) error {
+	s := h.getSession(c)
 	status, err := h.monitor.Collect()
 	if err != nil {
 		return c.Send(fmt.Sprintf("❌ Gagal membaca status sistem: %v", err))
 	}
 
-	mode := h.session.GetMode()
+	mode := s.GetMode()
 	if mode == "" {
 		mode = "default"
 	}
-	model := h.session.GetModel()
+	model := s.GetModel()
 	if model == "" {
 		model = "default (CLI config)"
 	}
-	effort := h.session.GetEffort()
+	effort := s.GetEffort()
 	if effort == "" {
 		effort = "default"
 	}
 
 	sessionStatus := "Baru (Next: Fresh)"
-	if h.session.ShouldContinue() {
-		convID := h.session.GetConversationID()
+	if s.ShouldContinue() {
+		convID := s.GetConversationID()
 		if convID != "" {
 			shortID := convID
 			if len(shortID) > 8 {
@@ -477,7 +482,7 @@ func (h *Handler) HandleStatus(c tele.Context) error {
 	}
 
 	thinkingStatus := "OFF"
-	if h.session.IsThinkingEnabled() {
+	if s.IsThinkingEnabled() {
 		thinkingStatus = "ON"
 	}
 
@@ -700,14 +705,15 @@ Pilih mode di bawah:
 
 // HandleEffort displays interactive inline buttons or updates the reasoning effort.
 func (h *Handler) HandleEffort(c tele.Context) error {
+	s := h.getSession(c)
 	args := strings.ToLower(strings.TrimSpace(c.Message().Payload))
 	if args == "" {
-		text, menu := h.buildEffortMenu()
+		text, menu := h.buildEffortMenu(h.getSession(c))
 		return c.Send(text, menu, tele.ModeHTML)
 	}
 
 	if args == "reset" || args == "default" {
-		h.session.SetEffort("")
+		s.SetEffort("")
 		return c.Send("✅ Reasoning effort direset ke konfigurasi default CLI.")
 	}
 
@@ -716,28 +722,29 @@ func (h *Handler) HandleEffort(c tele.Context) error {
 		return c.Send("❌ Tingkat effort tidak valid. Pilihan: <code>low</code>, <code>medium</code>, <code>high</code>, <code>xhigh</code>, <code>max</code>, atau <code>default</code>", tele.ModeHTML)
 	}
 
-	h.session.SetEffort(args)
+	s.SetEffort(args)
 	return c.Send(fmt.Sprintf("✅ Reasoning effort disetel ke: <b>%s</b>", html.EscapeString(args)), tele.ModeHTML)
 }
 
 // HandleEffortMenuCallback opens the reasoning effort selection menu.
 func (h *Handler) HandleEffortMenuCallback(c tele.Context) error {
 	_ = c.Respond()
-	text, menu := h.buildEffortMenu()
+	text, menu := h.buildEffortMenu(h.getSession(c))
 	return safeEdit(c, text, menu, tele.ModeHTML)
 }
 
 // HandleSetEffortCallback processes reasoning effort inline button clicks.
 func (h *Handler) HandleSetEffortCallback(c tele.Context) error {
+	s := h.getSession(c)
 	_ = c.Respond()
 	if cb := c.Callback(); cb != nil {
 		if cb.Data == "default" {
-			h.session.SetEffort("")
+			s.SetEffort("")
 		} else if cb.Data != "" {
-			h.session.SetEffort(cb.Data)
+			s.SetEffort(cb.Data)
 		}
 	}
-	text, menu := h.buildEffortMenu()
+	text, menu := h.buildEffortMenu(h.getSession(c))
 	return safeEdit(c, text, menu, tele.ModeHTML)
 }
 
@@ -745,15 +752,15 @@ func (h *Handler) HandleSetEffortCallback(c tele.Context) error {
 func (h *Handler) HandleLang(c tele.Context) error {
 	args := strings.ToLower(strings.TrimSpace(c.Message().Payload))
 	if args == "id" || args == "indonesia" {
-		h.session.SetLanguage("id")
+		h.setLanguage(c, "id")
 		return c.Send("✅ Bahasa antarmuka diubah ke <b>Bahasa Indonesia</b> 🇮🇩.", tele.ModeHTML)
 	}
 	if args == "en" || args == "english" {
-		h.session.SetLanguage("en")
+		h.setLanguage(c, "en")
 		return c.Send("✅ Interface language switched to <b>English</b> 🇬🇧.", tele.ModeHTML)
 	}
 
-	text, menu := h.buildLangMenu()
+	text, menu := h.buildLangMenu(h.getSession(c))
 	return c.Send(text, menu, tele.ModeHTML)
 }
 
@@ -761,14 +768,14 @@ func (h *Handler) HandleLang(c tele.Context) error {
 func (h *Handler) HandleSetLangCallback(c tele.Context) error {
 	_ = c.Respond()
 	if cb := c.Callback(); cb != nil && cb.Data != "" {
-		h.session.SetLanguage(cb.Data)
+		h.setLanguage(c, cb.Data)
 	}
-	text, menu := h.buildLangMenu()
+	text, menu := h.buildLangMenu(h.getSession(c))
 	return safeEdit(c, text, menu, tele.ModeHTML)
 }
 
-func (h *Handler) buildLangMenu() (string, *tele.ReplyMarkup) {
-	currentLang := h.session.GetLanguage()
+func (h *Handler) buildLangMenu(s domain.SessionManager) (string, *tele.ReplyMarkup) {
+	currentLang := s.GetLanguage()
 	text := `🌐 <b>Pilih Bahasa / Select Language</b>
 
 Silakan pilih bahasa antarmuka bot / Please select the bot interface language:`
@@ -792,8 +799,8 @@ Silakan pilih bahasa antarmuka bot / Please select the bot interface language:`
 	return text, menu
 }
 
-func (h *Handler) buildEffortMenu() (string, *tele.ReplyMarkup) {
-	currentEffort := h.session.GetEffort()
+func (h *Handler) buildEffortMenu(s domain.SessionManager) (string, *tele.ReplyMarkup) {
+	currentEffort := s.GetEffort()
 	if currentEffort == "" {
 		currentEffort = "default"
 	}
@@ -812,7 +819,7 @@ Pilih kedalaman penalaran model AI yang Anda inginkan:`,
 	var row1 []tele.Btn
 	for _, ef := range efforts[:3] {
 		label := ef
-		if h.session.GetEffort() == ef {
+		if s.GetEffort() == ef {
 			label = "✅ " + label
 		}
 		row1 = append(row1, menu.Data(label, "effort_set", ef))
@@ -821,13 +828,13 @@ Pilih kedalaman penalaran model AI yang Anda inginkan:`,
 	var row2 []tele.Btn
 	for _, ef := range efforts[3:] {
 		label := ef
-		if h.session.GetEffort() == ef {
+		if s.GetEffort() == ef {
 			label = "✅ " + label
 		}
 		row2 = append(row2, menu.Data(label, "effort_set", ef))
 	}
 	defaultLabel := "default"
-	if h.session.GetEffort() == "" {
+	if s.GetEffort() == "" {
 		defaultLabel = "✅ default"
 	}
 	row2 = append(row2, menu.Data(defaultLabel, "effort_set", "default"))
@@ -846,17 +853,17 @@ Pilih kedalaman penalaran model AI yang Anda inginkan:`,
 func (h *Handler) HandleThinking(c tele.Context) error {
 	args := strings.ToLower(strings.TrimSpace(c.Message().Payload))
 	if args == "" {
-		text, menu := h.buildThinkingMenu()
+		text, menu := h.buildThinkingMenu(h.getSession(c))
 		return c.Send(text, menu, tele.ModeHTML)
 	}
 
 	if args == "on" || args == "1" || args == "enable" || args == "true" {
-		h.session.SetThinkingEnabled(true)
+		h.setThinking(c, true)
 		return c.Send("✅ <b>Verbose thinking diaktifkan.</b> Log proses berpikir AI akan dikirim ke Telegram.", tele.ModeHTML)
 	}
 
 	if args == "off" || args == "0" || args == "disable" || args == "false" {
-		h.session.SetThinkingEnabled(false)
+		h.setThinking(c, false)
 		return c.Send("✅ <b>Verbose thinking dinonaktifkan.</b>", tele.ModeHTML)
 	}
 
@@ -868,15 +875,15 @@ func (h *Handler) HandleSetThinkingCallback(c tele.Context) error {
 	_ = c.Respond()
 	if cb := c.Callback(); cb != nil && cb.Data != "" {
 		enabled := cb.Data == "on"
-		h.session.SetThinkingEnabled(enabled)
+		h.setThinking(c, enabled)
 	}
-	text, menu := h.buildThinkingMenu()
+	text, menu := h.buildThinkingMenu(h.getSession(c))
 	return safeEdit(c, text, menu, tele.ModeHTML)
 }
 
-func (h *Handler) buildThinkingMenu() (string, *tele.ReplyMarkup) {
+func (h *Handler) buildThinkingMenu(s domain.SessionManager) (string, *tele.ReplyMarkup) {
 	status := "OFF"
-	if h.session.IsThinkingEnabled() {
+	if s.IsThinkingEnabled() {
 		status = "ON"
 	}
 
@@ -888,11 +895,11 @@ Jika diaktifkan (ON), log penalaran (thinking block) model AI akan dikirim secar
 
 	menu := &tele.ReplyMarkup{}
 	btnONText := "🟢 ON (Aktif)"
-	if h.session.IsThinkingEnabled() {
+	if s.IsThinkingEnabled() {
 		btnONText = "✅ " + btnONText
 	}
 	btnOFFText := "🔴 OFF (Nonaktif)"
-	if !h.session.IsThinkingEnabled() {
+	if !s.IsThinkingEnabled() {
 		btnOFFText = "✅ " + btnOFFText
 	}
 
@@ -963,6 +970,7 @@ func (h *Handler) handleSteer(c tele.Context, prompt string) error {
 
 // HandleUserChoiceCallback handles clicks on dynamically generated confirmation/choice buttons.
 func (h *Handler) HandleUserChoiceCallback(c tele.Context) error {
+	s := h.getSession(c)
 	_ = c.Respond()
 	if cb := c.Callback(); cb != nil && cb.Data != "" {
 		choiceID := cb.Data
@@ -971,7 +979,7 @@ func (h *Handler) HandleUserChoiceCallback(c tele.Context) error {
 			return c.Send("⚠️ Pilihan telah kadaluarsa atau tidak valid.")
 		}
 		choiceText := val.(string)
-		lang := h.session.GetLanguage()
+		lang := s.GetLanguage()
 
 		// Visually update the message: show chosen option and remove buttons
 		if cb.Message != nil {
@@ -985,18 +993,30 @@ func (h *Handler) HandleUserChoiceCallback(c tele.Context) error {
 	return nil
 }
 
+// getSession returns the settings of the forum topic c belongs to (the main
+// session outside forum topics). A reply chain in an ordinary group is not a
+// topic: Telegram gives it a thread id too, but it shares the chat's session.
 func (h *Handler) getSession(c tele.Context) domain.SessionManager {
 	if c == nil || c.Chat() == nil {
 		return h.session
 	}
-	threadID := 0
-	if c.Message() != nil {
-		threadID = c.Message().ThreadID
+	return h.session.ForTopic(c.Chat().ID, topicThread(c))
+}
+
+// setLanguage changes the interface language for the whole bot and this topic.
+func (h *Handler) setLanguage(c tele.Context, lang string) {
+	h.session.SetLanguage(lang)
+	if s := h.getSession(c); s != h.session {
+		s.SetLanguage(lang)
 	}
-	if c.Callback() != nil && c.Callback().Message != nil {
-		threadID = c.Callback().Message.ThreadID
+}
+
+// setThinking turns verbose thinking on or off for the whole bot and this topic.
+func (h *Handler) setThinking(c tele.Context, on bool) {
+	h.session.SetThinkingEnabled(on)
+	if s := h.getSession(c); s != h.session {
+		s.SetThinkingEnabled(on)
 	}
-	return h.session.ForTopic(c.Chat().ID, threadID)
 }
 
 func (h *Handler) buildChoiceMenu(buttons []string) *tele.ReplyMarkup {
@@ -1045,10 +1065,7 @@ func (h *Handler) executePrompt(c tele.Context, prompt string) error {
 
 	// Journal in-flight active turn in embedded bolt store to recover if service restarts mid-stream
 	if h.store != nil && ackMsg != nil && c.Chat() != nil {
-		threadID := 0
-		if c.Message() != nil {
-			threadID = c.Message().ThreadID
-		}
+		threadID := topicThread(c)
 		_ = h.store.SaveActiveTurn(storage.ActiveTurn{
 			ChatID:         c.Chat().ID,
 			ThreadID:       threadID,
@@ -1214,13 +1231,7 @@ func topicKey(c tele.Context) string {
 	if c == nil || c.Chat() == nil {
 		return ""
 	}
-	threadID := 0
-	if c.Message() != nil {
-		threadID = c.Message().ThreadID
-	}
-	if c.Callback() != nil && c.Callback().Message != nil {
-		threadID = c.Callback().Message.ThreadID
-	}
+	threadID := topicThread(c)
 	if threadID == 0 {
 		return ""
 	}
