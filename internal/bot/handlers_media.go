@@ -27,13 +27,6 @@ func (h *Handler) HandlePhoto(c tele.Context) error {
 
 	ws := h.workspaceFor(h.getSession(c))
 
-	// Prepare uploads directory in workspace
-	uploadDir := filepath.Join(ws, "uploads")
-	_ = os.MkdirAll(uploadDir, 0755)
-
-	fileName := fmt.Sprintf("photo_%d.jpg", time.Now().Unix())
-	destPath := filepath.Join(uploadDir, fileName)
-
 	// Download file from Telegram
 	rc, err := c.Bot().File(&photo.File)
 	if err != nil {
@@ -41,7 +34,7 @@ func (h *Handler) HandlePhoto(c tele.Context) error {
 	}
 	defer rc.Close()
 
-	out, err := os.Create(destPath)
+	out, destPath, err := createUpload(ws, fmt.Sprintf("photo_%d.jpg", time.Now().Unix()))
 	if err != nil {
 		return c.Send(fmt.Sprintf("❌ Gagal menyimpan file: %v", err))
 	}
@@ -52,7 +45,7 @@ func (h *Handler) HandlePhoto(c tele.Context) error {
 	}
 
 	prompt := fmt.Sprintf("%s\n\n[File Gambar Terlampir]: %s", caption, destPath)
-	_ = c.Send(fmt.Sprintf("📸 Foto berhasil diterima & disimpan di <code>%s</code>. Memulai analisis...", destPath), tele.ModeHTML)
+	_ = c.Send(fmt.Sprintf("📸 Foto berhasil diterima & disimpan di <code>%s</code>. Memulai analisis...", html.EscapeString(destPath)), tele.ModeHTML)
 
 	return h.executePrompt(c, prompt)
 }
@@ -71,18 +64,15 @@ func (h *Handler) HandleDocument(c tele.Context) error {
 
 	ws := h.workspaceFor(h.getSession(c))
 
-	uploadDir := filepath.Join(ws, "uploads")
-	_ = os.MkdirAll(uploadDir, 0755)
-
-	destPath := filepath.Join(uploadDir, doc.FileName)
-
 	rc, err := c.Bot().File(&doc.File)
 	if err != nil {
 		return c.Send(fmt.Sprintf("❌ Gagal mengunduh dokumen dari Telegram: %v", err))
 	}
 	defer rc.Close()
 
-	out, err := os.Create(destPath)
+	// The file name comes from whoever sent the file (a forwarded file keeps
+	// its sender's name), so it never picks the folder.
+	out, destPath, err := createUpload(ws, doc.FileName)
 	if err != nil {
 		return c.Send(fmt.Sprintf("❌ Gagal menyimpan file dokumen: %v", err))
 	}
@@ -93,9 +83,51 @@ func (h *Handler) HandleDocument(c tele.Context) error {
 	}
 
 	prompt := fmt.Sprintf("%s\n\n[File Dokumen Terlampir]: %s", caption, destPath)
-	_ = c.Send(fmt.Sprintf("📄 Dokumen <code>%s</code> berhasil disimpan. Memproses...", doc.FileName), tele.ModeHTML)
+	_ = c.Send(fmt.Sprintf("📄 Dokumen <code>%s</code> berhasil disimpan. Memproses...", html.EscapeString(filepath.Base(destPath))), tele.ModeHTML)
 
 	return h.executePrompt(c, prompt)
+}
+
+// uploadName turns a sender's file name into a plain name inside uploads/.
+func uploadName(name string) string {
+	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
+	name = strings.TrimLeft(name, ".")
+	if name == "" || name == "/" {
+		name = fmt.Sprintf("file_%d", time.Now().Unix())
+	}
+	return name
+}
+
+// createUpload creates a new file in the workspace's uploads folder. It never
+// leaves the workspace (uploads/ must not be a link out of it) and never
+// overwrites or follows an existing file: a taken name gets a number.
+func createUpload(ws, name string) (*os.File, string, error) {
+	dir := filepath.Join(ws, "uploads")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return nil, "", err
+	}
+	realDir, err := resolveInsideWorkspace(ws, "uploads")
+	if err != nil {
+		return nil, "", err
+	}
+	name = uploadName(name)
+	ext := filepath.Ext(name)
+	base := strings.TrimSuffix(name, ext)
+	for i := 0; i < 100; i++ {
+		candidate := name
+		if i > 0 {
+			candidate = fmt.Sprintf("%s_%d%s", base, i, ext)
+		}
+		path := filepath.Join(realDir, candidate)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+		if err == nil {
+			return f, path, nil
+		}
+		if !os.IsExist(err) {
+			return nil, "", err
+		}
+	}
+	return nil, "", fmt.Errorf("too many files named %s", name)
 }
 
 // HandleFileDownloadCallback sends a modified/generated file directly to Telegram chat.
