@@ -388,3 +388,13 @@ func (r *ACPRunner) sessionIDForTest() string {
 	}
 	return r.setup.SessionID
 }
+
+func TestACPBridgeAsksWhenItCannotSeeTheCommand(t *testing.T) {
+	r, _ := newFakeACPRunner(t, WithBridgeApproval("auto"))
+	asked := 0
+	out, err := r.Execute(context.Background(), domain.PromptOptions{Prompt: "blind-ask", Mode: "auto",
+		OnPermission: func(context.Context, domain.PermissionRequest) string { asked++; return "" }})
+	if err != nil || asked != 1 || !strings.Contains(out, "blind: reject") {
+		t.Fatalf("a command the bridge cannot read must go to the user: out=%q err=%v asked=%d", out, err, asked)
+	}
+}

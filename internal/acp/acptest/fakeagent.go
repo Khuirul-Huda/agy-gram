@@ -15,6 +15,7 @@
 //	"needs-login" fails the prompt with "Authentication required" (-32000)
 //	"read-file:<path>" asks permission to read <path> ("WS/x" means inside the session's cwd)
 //	"leave-plan" switches its own mode to default, as an agent does when it leaves plan mode
+//	"blind-ask"  asks to run a command whose request carries only the title "Terminal"
 //	"garbage"    writes noise and malformed updates, then replies "survived"
 //	"status"     replies with the current mode and model
 //	anything     replies "you said: <prompt>"
@@ -312,6 +313,24 @@ func (a *fakeAgent) prompt(id json.RawMessage, sid string, p map[string]interfac
 		}
 		_ = json.Unmarshal(result, &res)
 		a.chunk(sid, "agent_message_chunk", "read: "+res.Outcome.OptionID)
+		done("end_turn")
+
+	case strings.Contains(text, "blind-ask"):
+		result := a.request("session/request_permission", map[string]interface{}{
+			"sessionId": sid,
+			"toolCall":  map[string]interface{}{"toolCallId": "t6", "title": "Terminal", "kind": "execute"},
+			"options": []map[string]string{
+				{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+				{"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+			},
+		})
+		var res struct {
+			Outcome struct {
+				OptionID string `json:"optionId"`
+			} `json:"outcome"`
+		}
+		_ = json.Unmarshal(result, &res)
+		a.chunk(sid, "agent_message_chunk", "blind: "+res.Outcome.OptionID)
 		done("end_turn")
 
 	case strings.Contains(text, "leave-plan"):

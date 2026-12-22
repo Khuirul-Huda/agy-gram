@@ -734,19 +734,32 @@ func (t *acpTurn) maybeEmit(tc acp.ToolCall) {
 
 // OnPermission implements acp.Handler: it asks the user through PromptOptions.OnPermission.
 func (t *acpTurn) OnPermission(connCtx context.Context, req acp.PermissionRequest) acp.PermissionOutcome {
-	cmd := toolCommand(req.ToolCall)
-	if cmd == "" && req.ToolCall.Kind == "" {
-		// Updates may have carried the details; fall back to what we saw.
+	// Updates may have carried details the request leaves out (the command,
+	// the kind): fill them in from what we saw.
+	if inputCommand(req.ToolCall) == "" || req.ToolCall.Kind == "" {
 		t.mu.Lock()
 		if seen := t.tools[req.ToolCall.ToolCallID]; seen != nil {
-			req.ToolCall.Kind = seen.Kind
+			if req.ToolCall.Kind == "" {
+				req.ToolCall.Kind = seen.Kind
+			}
 			if req.ToolCall.Title == "" {
 				req.ToolCall.Title = seen.Title
 			}
-			cmd = toolCommand(*seen)
+			if len(req.ToolCall.RawInput) == 0 || inputCommand(req.ToolCall) == "" {
+				if inputCommand(*seen) != "" {
+					req.ToolCall.RawInput = seen.RawInput
+				}
+			}
+			if len(req.ToolCall.Locations) == 0 {
+				req.ToolCall.Locations = seen.Locations
+			}
 		}
 		t.mu.Unlock()
 	}
+	cmd := toolCommand(req.ToolCall)
+	// A shell call whose command we only know from its title ("Terminal")
+	// cannot be checked, so the bridge never answers it by itself.
+	unchecked := req.ToolCall.Kind == "execute" && inputCommand(req.ToolCall) == ""
 
 	dreq := domain.PermissionRequest{
 		Agent:    t.r.proc.agent.Title,
@@ -817,7 +830,7 @@ func (t *acpTurn) OnPermission(connCtx context.Context, req acp.PermissionReques
 	}
 	t.mu.Unlock()
 
-	if t.r.bridgeApprove[t.opts.Mode] && !dreq.Risky {
+	if t.r.bridgeApprove[t.opts.Mode] && !dreq.Risky && !unchecked {
 		for _, o := range req.Options {
 			if o.Kind == "allow_once" {
 				t.mu.Lock()
