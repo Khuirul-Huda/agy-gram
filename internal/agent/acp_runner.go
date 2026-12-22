@@ -131,6 +131,7 @@ type ACPRunner struct {
 	blockRisky        bool
 	fallback          domain.AgentRunner // answers usage questions when set (agy print runner)
 	modeAliases       map[string]string  // bridge mode name -> agent mode id
+	bridgeApprove     map[string]bool    // bridge modes in which the bridge answers safe permission requests
 
 	mu      sync.Mutex
 	conn    *acp.Conn
@@ -165,6 +166,20 @@ func WithFallback(f domain.AgentRunner) ACPRunnerOption {
 // WithModeAliases maps bridge mode names (auto, accept-edits, plan) to the agent's mode ids.
 func WithModeAliases(aliases map[string]string) ACPRunnerOption {
 	return func(r *ACPRunner) { r.modeAliases = aliases }
+}
+
+// WithBridgeApproval makes the bridge answer the agent's permission requests
+// itself in the given bridge modes: requests the guard finds safe are allowed
+// once without asking, risky ones still go to the user. Paired with an agent
+// mode that asks before every command, this is how "auto" keeps the guard in
+// front of commands instead of noticing them after they started.
+func WithBridgeApproval(modes ...string) ACPRunnerOption {
+	return func(r *ACPRunner) {
+		r.bridgeApprove = map[string]bool{}
+		for _, m := range modes {
+			r.bridgeApprove[m] = true
+		}
+	}
 }
 
 // NewACPRunner creates a runner for one topic on a shared agent process.
@@ -747,8 +762,19 @@ func (t *acpTurn) OnPermission(connCtx context.Context, req acp.PermissionReques
 	if _, diff := toolDiff(req.ToolCall); diff != "" {
 		dreq.Diff = diff
 	}
-	if cmd != "" && t.r.guard != nil {
-		dreq.Risky, dreq.RiskReason = t.r.guard.Check(cmd)
+	if t.r.guard != nil {
+		if cmd != "" {
+			dreq.Risky, dreq.RiskReason = t.r.guard.Check(cmd)
+		}
+		// Edits to protected paths count as risky too.
+		for _, p := range dreq.Paths {
+			if dreq.Risky {
+				break
+			}
+			if risky, reason := t.r.guard.Check(p); risky && strings.HasPrefix(reason, "touches protected path") {
+				dreq.Risky, dreq.RiskReason = true, reason
+			}
+		}
 	}
 	for _, o := range req.Options {
 		// Never offer "always allow" for a command the guard flags.
@@ -773,6 +799,17 @@ func (t *acpTurn) OnPermission(connCtx context.Context, req acp.PermissionReques
 		t.asked["cmd:"+cmd] = true
 	}
 	t.mu.Unlock()
+
+	if t.r.bridgeApprove[t.opts.Mode] && !dreq.Risky {
+		for _, o := range req.Options {
+			if o.Kind == "allow_once" {
+				t.mu.Lock()
+				t.approved[req.ToolCall.ToolCallID] = true
+				t.mu.Unlock()
+				return acp.PermissionOutcome{OptionID: o.OptionID}
+			}
+		}
+	}
 
 	if t.opts.OnPermission == nil {
 		return deny()

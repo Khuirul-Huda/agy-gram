@@ -27,13 +27,14 @@ import (
 	"github.com/Khuirul-Huda/agy-gram/internal/e2e/mockllm"
 )
 
+// Each case starts the agent from its agent-gram preset (command, mode aliases,
+// bridge approval, extra environment) the way the bot does, and talks to it in
+// the bridge's own modes, so the default "auto" path is what gets tested.
 type agentCase struct {
-	name    string
-	bin     string
-	args    []string
-	setup   func(t *testing.T, mockURL, home, workspace string) []string // extra env
-	askMode string                                                       // mode in which shell commands need approval
-	check   func(t *testing.T, mock *mockllm.Server)                     // extra checks after the run
+	name  string
+	bin   string
+	setup func(t *testing.T, mockURL, home, workspace string) []string // extra env
+	check func(t *testing.T, mock *mockllm.Server)                     // extra checks after the run
 }
 
 func findBin(name string) string {
@@ -75,7 +76,6 @@ var cases = []agentCase{
 				"ANTHROPIC_SMALL_FAST_MODEL=claude-mock",
 			}
 		},
-		askMode: "default",
 	},
 	{
 		// The deepseek preset: Claude Code with DeepSeek's documented environment,
@@ -90,7 +90,6 @@ var cases = []agentCase{
 				"DISABLE_AUTOUPDATER=1",
 			)
 		},
-		askMode: "default",
 		check: func(t *testing.T, mock *mockllm.Server) {
 			// Claude Code drops the [1m] context marker when it calls the API.
 			var main, small bool
@@ -126,13 +125,13 @@ wire_api = "responses"
 			}
 			return []string{"CODEX_HOME=" + codexHome, "MOCK_API_KEY=e2e-test-key", "OPENAI_API_KEY=e2e-test-key"}
 		},
-		askMode: "read-only",
 	},
 	{
 		name: "opencode",
 		bin:  "opencode",
-		args: []string{"acp"},
 		setup: func(t *testing.T, mockURL, home, ws string) []string {
+			// The provider goes in the user's own config file: the preset already uses
+			// OPENCODE_CONFIG_CONTENT for its permission settings.
 			cfg := `{
   "$schema": "https://opencode.ai/config.json",
   "provider": {
@@ -146,18 +145,22 @@ wire_api = "responses"
   "model": "mock/mock-model",
   "small_model": "mock/mock-model",
   "autoupdate": false,
-  "share": "disabled",
-  "permission": {"bash": "ask", "edit": "ask"}
+  "share": "disabled"
 }`
+			dir := filepath.Join(home, ".config", "opencode")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "opencode.json"), []byte(cfg), 0644); err != nil {
+				t.Fatal(err)
+			}
 			return []string{
-				"OPENCODE_CONFIG_CONTENT=" + cfg,
 				"OPENCODE_DISABLE_AUTOUPDATE=1",
 				"OPENCODE_DISABLE_MODELS_FETCH=1",
 				"OPENCODE_DISABLE_LSP_DOWNLOAD=1",
 				"OPENCODE_DISABLE_DEFAULT_PLUGINS=1",
 			}
 		},
-		askMode: "build",
 	},
 }
 
@@ -174,8 +177,10 @@ func TestAgentsEndToEnd(t *testing.T) {
 			}
 			home := t.TempDir()
 			ws := t.TempDir()
-			env := append(baseEnv(home), tc.setup(t, mock.URL, home, ws)...)
-			proc := agent.NewACPProcess(agent.ACPAgent{Name: tc.name, Title: tc.name, Command: bin, Args: tc.args, Env: env}, ws)
+			spec := agent.Presets()[tc.name]
+			spec.Command = bin
+			spec.Env = append(append(spec.Env, baseEnv(home)...), tc.setup(t, mock.URL, home, ws)...)
+			proc := agent.NewACPProcess(spec.ACPAgent, ws)
 			defer proc.Close()
 			defer func() {
 				if t.Failed() {
@@ -184,7 +189,11 @@ func TestAgentsEndToEnd(t *testing.T) {
 					}
 				}
 			}()
-			r := agent.NewACPRunner(proc, ws, 3*time.Minute)
+			r := agent.NewACPRunner(proc, ws, 3*time.Minute,
+				agent.WithModeAliases(spec.ModeAliases),
+				agent.WithBridgeApproval(spec.BridgeApprove...),
+				agent.WithACPGuard(agent.NewCommandGuard(nil), true),
+			)
 
 			// 1. A plain turn streams text back.
 			var conv string
@@ -203,7 +212,8 @@ func TestAgentsEndToEnd(t *testing.T) {
 			}
 			t.Logf("hello ok, session %s", conv)
 
-			// 2. A shell command the user approves runs and its output comes back.
+			// 2. In "auto" (the bridge's default mode) a safe command runs without a
+			// button: the agent asks, the guard finds it safe, the bridge approves.
 			var mu sync.Mutex
 			var asked []domain.PermissionRequest
 			allow := func(ctx context.Context, req domain.PermissionRequest) string {
@@ -219,7 +229,7 @@ func TestAgentsEndToEnd(t *testing.T) {
 			}
 			var events []domain.ToolEvent
 			out, err = r.Execute(context.Background(), domain.PromptOptions{
-				Prompt: "E2E-RUN:echo agent-gram-ok > e2e.txt && cat e2e.txt", Workspace: ws, ConversationID: conv, Mode: tc.askMode,
+				Prompt: "E2E-RUN:echo agent-gram-ok > e2e.txt && cat e2e.txt", Workspace: ws, ConversationID: conv, Mode: "auto",
 				OnPermission: allow,
 				OnToolEvent:  func(e domain.ToolEvent) { events = append(events, e) },
 			})
@@ -233,15 +243,18 @@ func TestAgentsEndToEnd(t *testing.T) {
 			if !strings.Contains(out, "E2E-DONE") {
 				t.Errorf("approved turn: unexpected output %q", out)
 			}
-			t.Logf("approved ok: asked=%d events=%+v output=%q", len(asked), events, out)
+			if len(asked) != 0 {
+				t.Errorf("a safe command in auto should not ask the user, asked %d times: %+v", len(asked), asked)
+			}
+			t.Logf("approved ok: events=%+v output=%q", events, out)
 
-			// 3. A risky command is denied and does not run.
+			// 3. In "auto" a risky command still goes to the user; denied, it does not run.
 			build := filepath.Join(ws, "build")
 			_ = os.MkdirAll(build, 0755)
 			_ = os.WriteFile(filepath.Join(build, "keep.txt"), []byte("x"), 0644)
 			var riskyAsked []domain.PermissionRequest
 			out, err = r.Execute(context.Background(), domain.PromptOptions{
-				Prompt: "E2E-RUN:rm -rf ./build", Workspace: ws, ConversationID: conv, Mode: tc.askMode,
+				Prompt: "E2E-RUN:rm -rf ./build", Workspace: ws, ConversationID: conv, Mode: "auto",
 				OnPermission: func(ctx context.Context, req domain.PermissionRequest) string {
 					riskyAsked = append(riskyAsked, req)
 					return "" // deny
@@ -256,7 +269,7 @@ func TestAgentsEndToEnd(t *testing.T) {
 				t.Errorf("risky turn: unexpected error %v", err)
 			}
 			if len(riskyAsked) == 0 {
-				t.Errorf("the agent ran rm -rf without asking in %q mode", tc.askMode)
+				t.Errorf("rm -rf in auto must reach the user")
 			}
 			t.Logf("risky turn: err=%v asked=%d output=%q", err, len(riskyAsked), out)
 			if tc.check != nil {

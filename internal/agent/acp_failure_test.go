@@ -172,7 +172,7 @@ func TestACPPermissionNobodyAnswersThenTurnCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { <-asked; cancel() }()
 	start := time.Now()
-	_, err := r.Execute(ctx, domain.PromptOptions{
+	out, err := r.Execute(ctx, domain.PromptOptions{
 		Prompt: "ask",
 		OnPermission: func(pctx context.Context, req domain.PermissionRequest) string {
 			close(asked)
@@ -180,8 +180,12 @@ func TestACPPermissionNobodyAnswersThenTurnCancelled(t *testing.T) {
 			return ""
 		},
 	})
-	if !errors.Is(err, domain.ErrExecutionCancelled) {
-		t.Fatalf("want ErrExecutionCancelled, got %v", err)
+	// The agent may see the denial or the cancel first; either way nothing runs.
+	if err != nil && !errors.Is(err, domain.ErrExecutionCancelled) {
+		t.Fatalf("want a cancelled turn, got %v", err)
+	}
+	if err == nil && !strings.Contains(out, "skipped") {
+		t.Fatalf("the command must not run: %q", out)
 	}
 	if time.Since(start) > 5*time.Second {
 		t.Fatalf("open permission prompt kept the turn alive for %v", time.Since(start))
@@ -263,4 +267,28 @@ type slowStart struct{ *blockingRunner }
 func (s slowStart) Execute(ctx context.Context, opts domain.PromptOptions) (string, error) {
 	time.Sleep(20 * time.Millisecond)
 	return s.blockingRunner.Execute(ctx, opts)
+}
+
+func TestACPBridgeApprovesSafeRequestsInAuto(t *testing.T) {
+	r, _ := newFakeACPRunner(t, WithBridgeApproval("auto"))
+	asked := 0
+	ask := func(context.Context, domain.PermissionRequest) string { asked++; return "" }
+
+	// "safe-ask" asks to run "ls"; in auto the bridge answers without the user.
+	out, err := r.Execute(context.Background(), domain.PromptOptions{Prompt: "safe-ask", Mode: "auto", OnPermission: ask})
+	if err != nil || !strings.Contains(out, "ran it (allow)") || asked != 0 {
+		t.Fatalf("safe command in auto should be approved by the bridge: out=%q err=%v asked=%d", out, err, asked)
+	}
+
+	// "ask" asks to run "rm -rf build": risky, so the user is asked even in auto.
+	out, err = r.Execute(context.Background(), domain.PromptOptions{Prompt: "ask", Mode: "auto", OnPermission: ask})
+	if err != nil || asked != 1 || !strings.Contains(out, "skipped") {
+		t.Fatalf("risky command must go to the user: out=%q err=%v asked=%d", out, err, asked)
+	}
+
+	// Outside auto every request goes to the user.
+	_, _ = r.Execute(context.Background(), domain.PromptOptions{Prompt: "safe-ask", Mode: "plan", OnPermission: ask})
+	if asked != 2 {
+		t.Fatalf("in plan the user must be asked, asked=%d", asked)
+	}
 }

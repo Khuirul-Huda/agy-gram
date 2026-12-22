@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Khuirul-Huda/agy-gram/internal/acp"
+	"github.com/Khuirul-Huda/agy-gram/internal/agent"
 	"github.com/Khuirul-Huda/agy-gram/internal/e2e/mockllm"
 )
 
@@ -33,10 +34,11 @@ func TestProbe(t *testing.T) {
 	mock := mockllm.Start()
 	defer mock.Close()
 	home, ws := t.TempDir(), t.TempDir()
-	env := append(append(os.Environ(), baseEnv(home)...), tc.setup(t, mock.URL, home, ws)...)
+	spec := agent.Presets()[tc.name]
+	env := append(append(append(os.Environ(), spec.Env...), baseEnv(home)...), tc.setup(t, mock.URL, home, ws)...)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	conn, err := acp.Start(ctx, acp.Options{Command: findBin(tc.bin), Args: tc.args, Env: env, Dir: ws})
+	conn, err := acp.Start(ctx, acp.Options{Command: findBin(tc.bin), Args: spec.Args, Env: env, Dir: ws})
 	if err != nil {
 		t.Fatal(err)
 	}

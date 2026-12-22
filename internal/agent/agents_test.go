@@ -61,9 +61,19 @@ func TestPresetsAndModeAliases(t *testing.T) {
 		}
 	}
 	cases := map[string]map[string]string{
-		"claude":   {"accept-edits": "acceptEdits", "plan": "plan", "auto": "auto"},
-		"codex":    {"accept-edits": "workspace-write", "plan": "read-only", "auto": "agent"},
-		"opencode": {"plan": "plan", "auto": "build"},
+		"claude":   {"accept-edits": "acceptEdits", "plan": "plan", "auto": "default"},
+		"codex":    {"accept-edits": "workspace-write", "plan": "read-only", "auto": "read-only"},
+		"opencode": {"accept-edits": "accept-edits", "plan": "plan", "auto": "build"},
+	}
+	// In "auto" these agents run in a mode that asks, and the bridge answers
+	// safe requests, so the guard sees every command before it runs.
+	for _, name := range []string{"claude", "codex", "opencode", "deepseek"} {
+		if len(p[name].BridgeApprove) != 1 || p[name].BridgeApprove[0] != "auto" {
+			t.Errorf("%s should let the bridge approve safe requests in auto", name)
+		}
+	}
+	if !strings.Contains(strings.Join(p["opencode"].Env, " "), `"bash":"ask"`) {
+		t.Error("OpenCode runs shell commands without asking unless the preset says otherwise")
 	}
 	for agent, want := range cases {
 		for mode, id := range want {

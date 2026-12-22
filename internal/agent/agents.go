@@ -19,7 +19,18 @@ type AgentSpec struct {
 	ModeAliases map[string]string
 	// Install is a hint shown when the binary is missing.
 	Install string
+	// BridgeApprove lists the bridge modes in which agent-gram answers the
+	// agent's safe permission requests itself (see WithBridgeApproval).
+	BridgeApprove []string
 }
+
+// openCodePermissions makes OpenCode ask before shell commands and edits, which
+// it does not do by default. In "auto" the bridge answers safe requests itself.
+// Set OPENCODE_CONFIG_CONTENT in AGENT_OPENCODE_ENV to replace it.
+const openCodePermissions = `{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"},` +
+	`"agent":{"build":{"permission":{"edit":"ask","bash":"ask"}},"plan":{"permission":{"edit":"deny","bash":"ask"}},` +
+	`"accept-edits":{"mode":"primary","description":"Edits files without asking, asks before shell commands",` +
+	`"permission":{"edit":"allow","bash":"ask","webfetch":"ask"}}}}`
 
 // Presets are the agents agent-gram knows how to start. Commands can be
 // overridden per agent in the config (AGENT_<NAME>_COMMAND and friends).
@@ -33,28 +44,37 @@ func Presets() map[string]AgentSpec {
 		"claude": {
 			ACPAgent: ACPAgent{Name: "claude", Title: "Claude Code", Command: "claude-agent-acp"},
 			// Claude Code's own ids: default, acceptEdits, plan, auto, bypassPermissions.
-			ModeAliases: map[string]string{"accept-edits": "acceptEdits", "auto": "auto", "plan": "plan", "default": "default"},
-			Install:     "npm i -g @agentclientprotocol/claude-agent-acp",
+			// Bridge "auto" runs Claude Code in its asking mode and approves safe requests.
+			ModeAliases:   map[string]string{"accept-edits": "acceptEdits", "auto": "default", "plan": "plan", "default": "default"},
+			BridgeApprove: []string{"auto"},
+			Install:       "npm i -g @agentclientprotocol/claude-agent-acp",
 		},
 		"codex": {
 			ACPAgent: ACPAgent{Name: "codex", Title: "Codex", Command: "codex-acp"},
 			// Codex: read-only, workspace-write, agent (auto review), agent-full-access.
-			ModeAliases: map[string]string{"accept-edits": "workspace-write", "auto": "agent", "plan": "read-only", "default": "read-only"},
-			Install:     "npm i -g @agentclientprotocol/codex-acp",
+			// Bridge "auto" keeps Codex in read-only, where it asks before writing, and
+			// approves safe requests. workspace-write would run rm -rf inside the
+			// workspace without asking.
+			ModeAliases:   map[string]string{"accept-edits": "workspace-write", "auto": "read-only", "plan": "read-only", "default": "read-only"},
+			BridgeApprove: []string{"auto"},
+			Install:       "npm i -g @agentclientprotocol/codex-acp",
 		},
 		"opencode": {
-			ACPAgent: ACPAgent{Name: "opencode", Title: "OpenCode", Command: "opencode", Args: []string{"acp"}},
-			// OpenCode's modes are its agents: build and plan.
-			ModeAliases: map[string]string{"accept-edits": "build", "auto": "build", "plan": "plan", "default": "build"},
-			Install:     "npm i -g opencode-ai",
+			ACPAgent: ACPAgent{Name: "opencode", Title: "OpenCode", Command: "opencode", Args: []string{"acp"},
+				Env: []string{"OPENCODE_CONFIG_CONTENT=" + openCodePermissions}},
+			// OpenCode's modes are its agents: build, plan, and accept-edits from openCodePermissions.
+			ModeAliases:   map[string]string{"accept-edits": "accept-edits", "auto": "build", "plan": "plan", "default": "build"},
+			BridgeApprove: []string{"auto"},
+			Install:       "npm i -g opencode-ai",
 		},
 		"deepseek": {
 			// Claude Code's harness on DeepSeek's Anthropic-compatible API, as DeepSeek documents
 			// (https://api-docs.deepseek.com/guides/agent_integrations/claude_code).
 			// The key comes from DEEPSEEK_API_KEY (see DeepSeekEnv).
-			ACPAgent:    ACPAgent{Name: "deepseek", Title: "DeepSeek (Claude Code)", Command: "claude-agent-acp"},
-			ModeAliases: map[string]string{"accept-edits": "acceptEdits", "auto": "auto", "plan": "plan", "default": "default"},
-			Install:     "npm i -g @agentclientprotocol/claude-agent-acp",
+			ACPAgent:      ACPAgent{Name: "deepseek", Title: "DeepSeek (Claude Code)", Command: "claude-agent-acp"},
+			ModeAliases:   map[string]string{"accept-edits": "acceptEdits", "auto": "default", "plan": "plan", "default": "default"},
+			BridgeApprove: []string{"auto"},
+			Install:       "npm i -g @agentclientprotocol/claude-agent-acp",
 		},
 		"gemini": {
 			ACPAgent: ACPAgent{Name: "gemini", Title: "Gemini CLI", Command: "gemini", Args: []string{"--acp"}},

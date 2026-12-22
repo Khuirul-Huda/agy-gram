@@ -6,6 +6,7 @@
 //
 //	"edit"       thought, an edit tool call with a diff, then a reply
 //	"ask"        asks permission to run "rm -rf build" and reports the choice
+//	"safe-ask"   the same for "ls"
 //	"risky-auto" starts "rm -rf /tmp/x" without asking, then waits to be cancelled
 //	"slow"       waits until cancelled
 //	"stuck-risky" starts "rm -rf /tmp/y" without asking and ignores cancel
@@ -309,13 +310,17 @@ func (a *fakeAgent) prompt(id json.RawMessage, sid string, p map[string]interfac
 		}
 
 	case strings.Contains(text, "ask"):
+		command := "rm -rf build"
+		if strings.Contains(text, "safe-ask") {
+			command = "ls"
+		}
 		a.update(sid, map[string]interface{}{
-			"sessionUpdate": "tool_call", "toolCallId": "t3", "title": "`rm -rf build`", "kind": "execute", "status": "pending",
-			"rawInput": map[string]string{"command": "rm -rf build"},
+			"sessionUpdate": "tool_call", "toolCallId": "t3", "title": "`" + command + "`", "kind": "execute", "status": "pending",
+			"rawInput": map[string]string{"command": command},
 		})
 		result := a.request("session/request_permission", map[string]interface{}{
 			"sessionId": sid,
-			"toolCall":  map[string]interface{}{"toolCallId": "t3", "title": "`rm -rf build`", "kind": "execute", "rawInput": map[string]string{"command": "rm -rf build"}},
+			"toolCall":  map[string]interface{}{"toolCallId": "t3", "title": "`" + command + "`", "kind": "execute", "rawInput": map[string]string{"command": command}},
 			"options": []map[string]string{
 				{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
 				{"optionId": "always", "name": "Always allow", "kind": "allow_always"},

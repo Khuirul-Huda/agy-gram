@@ -84,6 +84,7 @@ func buildAgents(cfg *config.Config, guard domain.CommandChecker) ([]domain.Agen
 					agent.WithACPGuard(guard, cfg.BlockRiskyCommands),
 					agent.WithPermissionTimeout(cfg.PermissionTimeout),
 					agent.WithModeAliases(s.ModeAliases),
+					agent.WithBridgeApproval(s.BridgeApprove...),
 				}
 				if s.Name == "agy" {
 					opts = append(opts, agent.WithFallback(newAgyPrint())) // usage and models from the CLI
