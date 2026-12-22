@@ -110,6 +110,7 @@ type AgentRouter struct {
 
 	mu      sync.Mutex
 	runners map[string]domain.AgentRunner
+	busy    bool // a turn is starting or running on any agent of this topic
 }
 
 // NewAgentRouter creates a router. agents lists the agents, default first.
@@ -168,9 +169,21 @@ func (r *AgentRouter) started() []domain.AgentRunner {
 // Execute runs the turn on the agent named in opts.Agent. A topic runs one turn
 // at a time, whichever agent it uses.
 func (r *AgentRouter) Execute(ctx context.Context, opts domain.PromptOptions) (string, error) {
-	if r.IsRunning() {
+	// Claim the topic first: checking IsRunning and then starting would let two
+	// messages that arrive together start turns on two different agents.
+	r.mu.Lock()
+	if r.busy {
+		r.mu.Unlock()
 		return "", domain.ErrAgentBusy
 	}
+	r.busy = true
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.busy = false
+		r.mu.Unlock()
+	}()
+
 	run := r.ForAgent(opts.Agent)
 	if run == nil {
 		return "", domain.ErrNoActiveProcess
@@ -206,6 +219,12 @@ func (r *AgentRouter) CancelCurrent() bool {
 
 // IsRunning reports whether any agent of this topic is running a turn.
 func (r *AgentRouter) IsRunning() bool {
+	r.mu.Lock()
+	busy := r.busy
+	r.mu.Unlock()
+	if busy {
+		return true
+	}
 	for _, run := range r.started() {
 		if run.IsRunning() {
 			return true
