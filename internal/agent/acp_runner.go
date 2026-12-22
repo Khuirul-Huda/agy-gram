@@ -109,7 +109,8 @@ type ACPRunner struct {
 	conn    *acp.Conn
 	setup   *acp.SessionSetup
 	cwd     string
-	mode    string
+	mode    string // bridge mode last applied
+	modeID  string // the agent's mode id it was applied as
 	model   string
 	effort  string
 	running bool
@@ -330,7 +331,7 @@ func (r *ACPRunner) ensureSession(ctx context.Context, conn *acp.Conn, opts doma
 
 	r.mu.Lock()
 	r.conn, r.setup, r.cwd = conn, setup, cwd
-	r.mode, r.model, r.effort = "", "", ""
+	r.mode, r.modeID, r.model, r.effort = "", "", "", ""
 	r.mu.Unlock()
 
 	r.proc.rememberModels(setup)
@@ -354,6 +355,10 @@ func (r *ACPRunner) applySettings(ctx context.Context, conn *acp.Conn, setup *ac
 		if id, ok := setup.MatchMode(want); ok {
 			if err := conn.SetMode(ctx, setup, id); err != nil {
 				slog.Warn("Agent refused mode change", "agent", r.proc.agent.Name, "mode", id, "error", err)
+			} else {
+				r.mu.Lock()
+				r.modeID = id
+				r.mu.Unlock()
 			}
 		} else {
 			slog.Info("Agent has no matching mode, keeping its default", "agent", r.proc.agent.Name, "mode", opts.Mode, "offered", setup.ModeIDs())
@@ -569,6 +574,15 @@ func (t *acpTurn) OnUpdate(u acp.SessionUpdate) {
 
 	case "tool_call", "tool_call_update":
 		t.onTool(u)
+
+	case "current_mode_update":
+		// The agent changed its own mode (Claude Code leaves plan mode when the
+		// user accepts a plan). The topic's mode is applied again next turn.
+		t.r.mu.Lock()
+		if u.CurrentModeID != t.r.modeID {
+			t.r.mode, t.r.modeID = "", ""
+		}
+		t.r.mu.Unlock()
 	}
 }
 

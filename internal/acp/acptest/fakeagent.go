@@ -14,6 +14,7 @@
 //	"crash"      exits in the middle of the turn
 //	"needs-login" fails the prompt with "Authentication required" (-32000)
 //	"read-file:<path>" asks permission to read <path> ("WS/x" means inside the session's cwd)
+//	"leave-plan" switches its own mode to default, as an agent does when it leaves plan mode
 //	"garbage"    writes noise and malformed updates, then replies "survived"
 //	"status"     replies with the current mode and model
 //	anything     replies "you said: <prompt>"
@@ -311,6 +312,12 @@ func (a *fakeAgent) prompt(id json.RawMessage, sid string, p map[string]interfac
 		}
 		_ = json.Unmarshal(result, &res)
 		a.chunk(sid, "agent_message_chunk", "read: "+res.Outcome.OptionID)
+		done("end_turn")
+
+	case strings.Contains(text, "leave-plan"):
+		a.withSession(sid, func(s *fakeSession) { s.mode = "default" })
+		a.update(sid, map[string]interface{}{"sessionUpdate": "current_mode_update", "currentModeId": "default"})
+		a.chunk(sid, "agent_message_chunk", "left plan mode")
 		done("end_turn")
 
 	case strings.Contains(text, "needs-login"):

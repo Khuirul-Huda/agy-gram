@@ -342,3 +342,31 @@ func TestCommandPathOutside(t *testing.T) {
 		}
 	}
 }
+
+func TestACPModeComesBackAfterTheAgentChangesIt(t *testing.T) {
+	r, _ := newFakeACPRunner(t)
+	run := func(prompt string) string {
+		out, err := r.Execute(context.Background(), domain.PromptOptions{Prompt: prompt, Mode: "plan", ConversationID: r.sessionIDForTest()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if out := run("status"); !strings.Contains(out, "mode=plan") {
+		t.Fatalf("plan should be applied: %q", out)
+	}
+	run("leave-plan")
+	if out := run("status"); !strings.Contains(out, "mode=plan") {
+		t.Fatalf("the topic is still in plan; it must be applied again after the agent left it: %q", out)
+	}
+}
+
+// sessionIDForTest returns the topic's current session id.
+func (r *ACPRunner) sessionIDForTest() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.setup == nil {
+		return ""
+	}
+	return r.setup.SessionID
+}
