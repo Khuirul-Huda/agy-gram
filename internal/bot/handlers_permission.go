@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,7 +44,15 @@ func (h *Handler) askPermission(ctx context.Context, c tele.Context, lang string
 	text := formatPermissionRequest(req, lang)
 	msg, err := c.Bot().Send(c.Recipient(), text, withThread(topicThread(c), menu, tele.ModeHTML)...)
 	if err != nil {
-		return ""
+		// Without the prompt nobody can answer, and the agent would be denied
+		// in silence: try a short plain version, and log why.
+		slog.Warn("Could not send permission prompt, trying a short one", "error", err)
+		text = html.EscapeString(truncateRunes(plainPermissionSummary(req), 500, "…"))
+		msg, err = c.Bot().Send(c.Recipient(), text, withThread(topicThread(c), menu, tele.ModeHTML)...)
+		if err != nil {
+			slog.Error("Could not send permission prompt; the request is denied", "error", err)
+			return ""
+		}
 	}
 
 	var chosen string
@@ -102,7 +111,43 @@ func permissionLabel(o domain.PermissionOption, lang string) string {
 	return icon + " " + truncateRunes(name, 40, "…")
 }
 
+// permissionTextLimit keeps a prompt under Telegram's 4096-character limit,
+// with room for the outcome line added when it is answered.
+const permissionTextLimit = 3800
+
+// maxPermissionPaths is how many paths a prompt lists before "and N more".
+const maxPermissionPaths = 5
+
+// formatPermissionRequest renders a request, shrinking the command and diff
+// until the HTML fits in one message (escaping can make text much longer).
 func formatPermissionRequest(req domain.PermissionRequest, lang string) string {
+	var text string
+	for _, limit := range []int{1500, 600, 200, 0} {
+		text = formatPermissionRequestWith(req, lang, limit)
+		if len([]rune(text)) <= permissionTextLimit {
+			return text
+		}
+	}
+	return html.EscapeString(truncateRunes(plainPermissionSummary(req), 500, "…"))
+}
+
+func plainPermissionSummary(req domain.PermissionRequest) string {
+	agent := req.Agent
+	if agent == "" {
+		agent = "Agent"
+	}
+	what := req.Command
+	if what == "" {
+		what = req.Title
+	}
+	return "🔐 " + agent + " asks for permission: " + what
+}
+
+func formatPermissionRequestWith(req domain.PermissionRequest, lang string, limit int) string {
+	textMax := 300 // title, reason and each path
+	if limit < 600 {
+		textMax = 100
+	}
 	var sb strings.Builder
 	agent := req.Agent
 	if agent == "" {
@@ -114,19 +159,27 @@ func formatPermissionRequest(req domain.PermissionRequest, lang string) string {
 		sb.WriteString(fmt.Sprintf("🔐 <b>%s minta izin</b>", html.EscapeString(agent)))
 	}
 	if req.Title != "" && req.Title != req.Command {
-		sb.WriteString("\n" + html.EscapeString(truncateRunes(req.Title, 200, "…")))
+		sb.WriteString("\n" + html.EscapeString(truncateRunes(req.Title, textMax, "…")))
 	}
 	if req.Command != "" {
-		sb.WriteString(fmt.Sprintf("\n<pre><code class=\"language-bash\">%s</code></pre>", html.EscapeString(truncateRunes(req.Command, 1500, "\n…"))))
+		cmdLimit := limit
+		if cmdLimit < 200 {
+			cmdLimit = 200 // the command is what the user decides on; keep some of it
+		}
+		sb.WriteString(fmt.Sprintf("\n<pre><code class=\"language-bash\">%s</code></pre>", html.EscapeString(truncateRunes(req.Command, cmdLimit, "\n…"))))
 	}
-	for _, p := range req.Paths {
-		sb.WriteString(fmt.Sprintf("\n📄 <code>%s</code>", html.EscapeString(p)))
+	for i, p := range req.Paths {
+		if i == maxPermissionPaths {
+			sb.WriteString(fmt.Sprintf("\n📄 … +%d", len(req.Paths)-maxPermissionPaths))
+			break
+		}
+		sb.WriteString(fmt.Sprintf("\n📄 <code>%s</code>", html.EscapeString(truncateRunes(p, textMax, "…"))))
 	}
-	if req.Diff != "" {
-		sb.WriteString(fmt.Sprintf("\n<pre><code class=\"language-diff\">%s</code></pre>", html.EscapeString(truncateRunes(req.Diff, 1500, "\n…"))))
+	if req.Diff != "" && limit > 0 {
+		sb.WriteString(fmt.Sprintf("\n<pre><code class=\"language-diff\">%s</code></pre>", html.EscapeString(truncateRunes(req.Diff, limit, "\n…"))))
 	}
 	if req.Reason != "" {
-		sb.WriteString("\n<i>" + html.EscapeString(truncateRunes(req.Reason, 300, "…")) + "</i>")
+		sb.WriteString("\n<i>" + html.EscapeString(truncateRunes(req.Reason, textMax, "…")) + "</i>")
 	}
 	if req.Risky {
 		if lang == "en" {

@@ -42,6 +42,16 @@ func TestIsCommandRisky(t *testing.T) {
 		"zsh -ec \"find . -delete\"",
 		"timeout 10 rm -rf /data",
 		"FOO=1 rm -rf x",
+		"$(echo rm) -rf x",
+		"`printf rm` -rf x",
+		"git push origin +main",
+		"truncate -s0 app.db",
+		"rsync -a --delete empty/ dest/",
+		"docker system prune -af",
+		"docker volume rm data",
+		"kubectl delete ns prod",
+		"psql -c 'DROP DATABASE prod'",
+		"sqlite3 app.db 'truncate table users'",
 	}
 
 	for _, cmd := range riskyCases {
@@ -70,6 +80,12 @@ func TestIsCommandRisky(t *testing.T) {
 		"chmod +x script.sh",
 		"docker ps -a",
 		"npm run format",
+		"echo $(date)",
+		"git push origin main:main",
+		"docker rm old-container",
+		"kubectl get pods",
+		"rsync -a src/ dest/",
+		"grep -r 'drop table' docs/",
 	}
 
 	for _, cmd := range safeCases {

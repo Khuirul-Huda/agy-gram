@@ -83,3 +83,30 @@ func TestTopicThread(t *testing.T) {
 		t.Error("no thread means no extra option")
 	}
 }
+
+func TestFormatPermissionRequestFitsOneMessage(t *testing.T) {
+	var paths []string
+	for i := 0; i < 40; i++ {
+		paths = append(paths, "/srv/app/"+strings.Repeat("<dir>", 20)+"/file.go")
+	}
+	req := domain.PermissionRequest{
+		Agent:   "Codex",
+		Title:   strings.Repeat("<&>", 200),
+		Command: strings.Repeat("echo '<x>' && ", 300),
+		Diff:    strings.Repeat("+<b>&amp;</b>\n", 400),
+		Reason:  strings.Repeat("<", 400),
+		Paths:   paths,
+	}
+	for _, lang := range []string{"en", "id"} {
+		text := formatPermissionRequest(req, lang)
+		if n := len([]rune(text)); n > permissionTextLimit {
+			t.Fatalf("%s prompt is %d characters, over the limit", lang, n)
+		}
+		if !strings.Contains(text, "echo") {
+			t.Fatalf("the command must stay visible:\n%s", text)
+		}
+		if !strings.Contains(text, "+35") {
+			t.Fatalf("extra paths should be counted, not listed:\n%s", text)
+		}
+	}
+}
