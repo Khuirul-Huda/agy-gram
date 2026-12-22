@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	tele "gopkg.in/telebot.v3"
 )
 
 func TestGetGitDiff_NotGitRepo(t *testing.T) {
@@ -116,5 +118,32 @@ func TestCommitsAhead(t *testing.T) {
 
 	if got := commitsAhead(dir); got != 1 {
 		t.Errorf("expected 1 commit ahead, got %d", got)
+	}
+}
+
+func TestUndoConfirmOnlyDiscardsWhatWasShown(t *testing.T) {
+	dir := initRepo(t)
+	h, _ := newAgentHandler()
+	h.Configure(Settings{DefaultWorkspace: dir})
+	b := offlineBot(t)
+	press := func(data string) tele.Context {
+		return b.NewContext(tele.Update{Callback: &tele.Callback{ID: "1", Unique: "git_undo_confirm", Data: data,
+			Message: &tele.Message{ID: 1, Chat: &tele.Chat{ID: 1}}}})
+	}
+
+	_ = os.WriteFile(filepath.Join(dir, "shown.log"), []byte("x"), 0644)
+	shown, _ := undoPreview(dir)
+	// The agent writes another file after the preview was shown.
+	_ = os.WriteFile(filepath.Join(dir, "new-work.go"), []byte("x"), 0644)
+
+	_ = h.HandleGitUndoConfirmCallback(press(previewHash(shown)))
+	if _, err := os.Stat(filepath.Join(dir, "new-work.go")); err != nil {
+		t.Fatal("a file the user never saw was deleted")
+	}
+
+	current, _ := undoPreview(dir)
+	_ = h.HandleGitUndoConfirmCallback(press(previewHash(current)))
+	if _, err := os.Stat(filepath.Join(dir, "new-work.go")); err == nil {
+		t.Fatal("confirming the current preview should discard it")
 	}
 }

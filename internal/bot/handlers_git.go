@@ -2,11 +2,16 @@ package bot
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"html"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	tele "gopkg.in/telebot.v3"
 )
@@ -92,14 +97,30 @@ func (h *Handler) HandleUndo(c tele.Context) error {
 		title, html.EscapeString(ws), html.EscapeString(truncateRunes(preview, 3000, "\n...")))
 
 	menu := &tele.ReplyMarkup{}
-	menu.Inline(menu.Row(menu.Data(yes, "git_undo_confirm"), menu.Data(no, "main_menu")))
+	// The button carries a fingerprint of what was shown, so a press after the
+	// workspace changed (the agent wrote more files) does not delete unseen files.
+	menu.Inline(menu.Row(menu.Data(yes, "git_undo_confirm", previewHash(preview)), menu.Data(no, "main_menu")))
 	return c.Send(msg, menu, tele.ModeHTML)
+}
+
+func previewHash(preview string) string {
+	sum := sha256.Sum256([]byte(preview))
+	return hex.EncodeToString(sum[:6])
 }
 
 // HandleGitUndoConfirmCallback discards all uncommitted modifications after confirmation.
 func (h *Handler) HandleGitUndoConfirmCallback(c tele.Context) error {
-	_ = c.Respond(&tele.CallbackResponse{Text: "Membatalkan perubahan..."})
 	ws := h.workspaceFor(h.getSession(c))
+	if h.runnerFor(c).IsRunning() {
+		return c.Respond(&tele.CallbackResponse{Text: "Stop the running turn first (/stop).", ShowAlert: true})
+	}
+	preview, _ := undoPreview(ws)
+	if cb := c.Callback(); cb == nil || cb.Data != previewHash(preview) {
+		// What would be discarded is not what was shown: show it again.
+		_ = c.Respond(&tele.CallbackResponse{Text: "The changes are different now. Check them again."})
+		return h.HandleUndo(c)
+	}
+	_ = c.Respond(&tele.CallbackResponse{Text: "Membatalkan perubahan..."})
 
 	restoreCmd := exec.Command("git", "-C", ws, "restore", ".")
 	_ = restoreCmd.Run()
@@ -118,7 +139,11 @@ func (h *Handler) HandleGitPushCallback(c tele.Context) error {
 	_ = c.Respond(&tele.CallbackResponse{Text: "Push..."})
 	ws := h.workspaceFor(h.getSession(c))
 
-	pushCmd := exec.Command("git", "-C", ws, "push")
+	// No terminal to answer a credential prompt, and a hung push should end.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	pushCmd := exec.CommandContext(ctx, "git", "-C", ws, "push")
+	pushCmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	out, err := pushCmd.CombinedOutput()
 	if err != nil {
 		return c.Send(fmt.Sprintf("❌ <b>Git push gagal:</b>\n<pre><code>%s</code></pre>", html.EscapeString(string(out))), tele.ModeHTML)
