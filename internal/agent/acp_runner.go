@@ -236,7 +236,7 @@ func (r *ACPRunner) Execute(ctx context.Context, opts domain.PromptOptions) (str
 	turn := newACPTurn(turnCtx, r, opts, cancel)
 	setup, err := r.ensureSession(turnCtx, conn, opts, turn)
 	if err != nil {
-		return "", fmt.Errorf("%s session: %w", r.proc.agent.Title, err)
+		return "", r.explain("session", err)
 	}
 	r.applySettings(turnCtx, conn, setup, opts)
 
@@ -285,7 +285,7 @@ func (r *ACPRunner) Execute(ctx context.Context, opts domain.PromptOptions) (str
 		if turnCtx.Err() != nil {
 			return "", domain.ErrExecutionCancelled
 		}
-		return "", fmt.Errorf("%s: %w", r.proc.agent.Title, result.err)
+		return "", r.explain("", result.err)
 	}
 
 	switch result.res.StopReason {
@@ -306,6 +306,19 @@ func (r *ACPRunner) Execute(ctx context.Context, opts domain.PromptOptions) (str
 		output = "(No output returned by agent)"
 	}
 	return output, nil
+}
+
+// explain names the agent in an error and turns "authentication required" into
+// something the user can act on.
+func (r *ACPRunner) explain(what string, err error) error {
+	var rpcErr *acp.RPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code == acp.CodeAuthRequired {
+		return fmt.Errorf("%s is not signed in on the server: run it once in a shell as the bot's user and log in, or set its API key (%w)", r.proc.agent.Title, err)
+	}
+	if what != "" {
+		return fmt.Errorf("%s %s: %w", r.proc.agent.Title, what, err)
+	}
+	return fmt.Errorf("%s: %w", r.proc.agent.Title, err)
 }
 
 // ensureSession reuses the topic's session, reopens a stored one, or creates a new one.

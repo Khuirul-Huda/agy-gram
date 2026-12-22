@@ -292,3 +292,11 @@ func TestACPBridgeApprovesSafeRequestsInAuto(t *testing.T) {
 		t.Fatalf("in plan the user must be asked, asked=%d", asked)
 	}
 }
+
+func TestACPAgentNeedsLoginSaysSo(t *testing.T) {
+	r, _ := newFakeACPRunner(t)
+	_, err := r.Execute(context.Background(), domain.PromptOptions{Prompt: "needs-login"})
+	if err == nil || !strings.Contains(err.Error(), "not signed in on the server") {
+		t.Fatalf("want a login hint, got %v", err)
+	}
+}

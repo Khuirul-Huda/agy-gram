@@ -12,6 +12,7 @@
 //	"stuck-risky" starts "rm -rf /tmp/y" without asking and ignores cancel
 //	"hang"       ignores cancel and never ends the turn
 //	"crash"      exits in the middle of the turn
+//	"needs-login" fails the prompt with "Authentication required" (-32000)
 //	"garbage"    writes noise and malformed updates, then replies "survived"
 //	"status"     replies with the current mode and model
 //	anything     replies "you said: <prompt>"
@@ -284,6 +285,9 @@ func (a *fakeAgent) prompt(id json.RawMessage, sid string, p map[string]interfac
 	case strings.Contains(text, "crash"):
 		a.chunk(sid, "agent_message_chunk", "about to crash")
 		os.Exit(2)
+
+	case strings.Contains(text, "needs-login"):
+		a.fail(id, -32000, "Authentication required")
 
 	case strings.Contains(text, "garbage"):
 		a.write([]byte("this is not json\n"))
