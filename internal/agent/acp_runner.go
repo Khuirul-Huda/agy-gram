@@ -773,6 +773,11 @@ func (t *acpTurn) OnPermission(connCtx context.Context, req acp.PermissionReques
 				break
 			}
 		}
+		if !dreq.Risky && cmd != "" {
+			if p := commandPathOutside(cmd, cwd); p != "" {
+				dreq.Risky, dreq.RiskReason = true, "command reaches outside the workspace: "+p
+			}
+		}
 	}
 	for _, o := range req.Options {
 		// Never offer "always allow" for a command the guard flags.
@@ -846,6 +851,41 @@ func outsideDir(dir, path string) bool {
 	}
 	rel, err := filepath.Rel(dir, filepath.Clean(path))
 	return err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// systemPrefixes are paths outside a workspace that commands commonly use
+// without touching anyone's files: programs, libraries and scratch space.
+var systemPrefixes = []string{"/usr/", "/bin/", "/sbin/", "/lib", "/opt/", "/tmp/", "/var/tmp/", "/dev/null", "/dev/stdout", "/dev/stderr", "/proc/self/"}
+
+// commandPathOutside returns the first path a command names that lies outside
+// dir: home-relative paths, absolute paths and .. escapes, apart from
+// systemPrefixes. It reads the command's words, so it can miss paths built at
+// run time; it only decides when the bridge asks the user instead of answering.
+func commandPathOutside(cmd, dir string) string {
+	for _, word := range strings.Fields(strings.NewReplacer("'", " ", "\"", " ", "=", " ", ">", " ", "<", " ", ";", " ", "|", " ", "&", " ", "(", " ", ")", " ").Replace(cmd)) {
+		lower := strings.ToLower(word)
+		switch {
+		case strings.HasPrefix(word, "~"), strings.HasPrefix(lower, "$home"), strings.HasPrefix(lower, "${home}"):
+			return word
+		case strings.HasPrefix(word, "/"):
+			clean := filepath.Clean(word)
+			system := false
+			for _, prefix := range systemPrefixes {
+				if strings.HasPrefix(clean+"/", prefix) || strings.HasPrefix(clean, prefix) {
+					system = true
+					break
+				}
+			}
+			if !system && outsideDir(dir, clean) {
+				return word
+			}
+		case strings.Contains(word, ".."):
+			if dir != "" && outsideDir(dir, filepath.Join(dir, word)) {
+				return word
+			}
+		}
+	}
+	return ""
 }
 
 // toolCommand pulls a shell command out of a tool call's raw input or, for

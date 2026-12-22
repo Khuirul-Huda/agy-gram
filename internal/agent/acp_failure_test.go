@@ -326,3 +326,19 @@ func TestACPBridgeAsksForFilesOutsideTheWorkspace(t *testing.T) {
 		t.Fatalf("a file outside the workspace must go to the user: out=%q err=%v asked=%+v", out, err, asked)
 	}
 }
+
+func TestCommandPathOutside(t *testing.T) {
+	ws := "/home/u/project"
+	outside := []string{"cat ~/.ssh/id_rsa", "cat $HOME/.aws/credentials", "cp .env /home/u/other/", "tar czf x.tgz ../secrets", "echo x > /etc/hosts", "grep -r key=/root/.netrc ."}
+	inside := []string{"go test ./...", "cat /home/u/project/main.go", "ls -la", "/usr/bin/env python3 x.py", "echo hi > /tmp/out.txt", "make build 2>/dev/null", "git log --oneline"}
+	for _, c := range outside {
+		if commandPathOutside(c, ws) == "" {
+			t.Errorf("%q reaches outside the workspace", c)
+		}
+	}
+	for _, c := range inside {
+		if p := commandPathOutside(c, ws); p != "" {
+			t.Errorf("%q stays inside, flagged %q", c, p)
+		}
+	}
+}
