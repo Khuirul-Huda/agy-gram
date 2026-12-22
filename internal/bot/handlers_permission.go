@@ -183,9 +183,9 @@ func formatPermissionRequestWith(req domain.PermissionRequest, lang string, limi
 	}
 	if req.Risky {
 		if lang == "en" {
-			sb.WriteString(fmt.Sprintf("\n\n⚠️ <b>Risky command</b> (%s). Only \"allow once\" is offered.", html.EscapeString(req.RiskReason)))
+			sb.WriteString(fmt.Sprintf("\n\n⚠️ <b>Risky</b> (%s). Only \"allow once\" is offered.", html.EscapeString(req.RiskReason)))
 		} else {
-			sb.WriteString(fmt.Sprintf("\n\n⚠️ <b>Perintah berisiko</b> (%s). Hanya \"izinkan sekali\" yang tersedia.", html.EscapeString(req.RiskReason)))
+			sb.WriteString(fmt.Sprintf("\n\n⚠️ <b>Berisiko</b> (%s). Hanya \"izinkan sekali\" yang tersedia.", html.EscapeString(req.RiskReason)))
 		}
 	}
 	return sb.String()

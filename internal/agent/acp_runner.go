@@ -85,7 +85,6 @@ func agentEnv(a ACPAgent) []string {
 	return append(childEnv(a.StripProxy), a.Env...)
 }
 
-
 func lastLine(s string) string {
 	s = strings.TrimSpace(s)
 	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
@@ -752,13 +751,26 @@ func (t *acpTurn) OnPermission(connCtx context.Context, req acp.PermissionReques
 		if cmd != "" {
 			dreq.Risky, dreq.RiskReason = t.r.guard.Check(cmd)
 		}
-		// Edits to protected paths count as risky too.
+		// Protected paths count as risky too.
 		for _, p := range dreq.Paths {
 			if dreq.Risky {
 				break
 			}
 			if risky, reason := t.r.guard.Check(p); risky && strings.HasPrefix(reason, "touches protected path") {
 				dreq.Risky, dreq.RiskReason = true, reason
+			}
+		}
+	}
+	// So does any file outside the topic's workspace (reading ~/.ssh is as
+	// much a risk as writing it): the bridge never answers those by itself.
+	if !dreq.Risky {
+		t.r.mu.Lock()
+		cwd := t.r.cwd
+		t.r.mu.Unlock()
+		for _, p := range dreq.Paths {
+			if outsideDir(cwd, p) {
+				dreq.Risky, dreq.RiskReason = true, "file outside the workspace: "+p
+				break
 			}
 		}
 	}
@@ -825,6 +837,15 @@ func (t *acpTurn) OnPermission(connCtx context.Context, req acp.PermissionReques
 		return acp.PermissionOutcome{Cancelled: true}
 	}
 	return deny()
+}
+
+// outsideDir reports whether path lies outside dir. Relative paths are inside.
+func outsideDir(dir, path string) bool {
+	if dir == "" || path == "" || !filepath.IsAbs(path) {
+		return false
+	}
+	rel, err := filepath.Rel(dir, filepath.Clean(path))
+	return err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // toolCommand pulls a shell command out of a tool call's raw input or, for

@@ -13,6 +13,7 @@
 //	"hang"       ignores cancel and never ends the turn
 //	"crash"      exits in the middle of the turn
 //	"needs-login" fails the prompt with "Authentication required" (-32000)
+//	"read-file:<path>" asks permission to read <path> ("WS/x" means inside the session's cwd)
 //	"garbage"    writes noise and malformed updates, then replies "survived"
 //	"status"     replies with the current mode and model
 //	anything     replies "you said: <prompt>"
@@ -59,6 +60,7 @@ type fakeAgent struct {
 type fakeSession struct {
 	mode  string
 	model string
+	cwd   string
 }
 
 func newFakeAgent() *fakeAgent {
@@ -163,7 +165,8 @@ func (a *fakeAgent) handle(m msg) {
 		a.mu.Lock()
 		a.counter++
 		id := fmt.Sprintf("s-%d", a.counter)
-		a.sessions[id] = &fakeSession{mode: "default", model: "fake-small"}
+		cwd, _ := p["cwd"].(string)
+		a.sessions[id] = &fakeSession{mode: "default", model: "fake-small", cwd: cwd}
 		a.mu.Unlock()
 		a.reply(m.ID, a.setup(id))
 	case "session/resume", "session/load":
@@ -285,6 +288,30 @@ func (a *fakeAgent) prompt(id json.RawMessage, sid string, p map[string]interfac
 	case strings.Contains(text, "crash"):
 		a.chunk(sid, "agent_message_chunk", "about to crash")
 		os.Exit(2)
+
+	case strings.HasPrefix(text, "read-file:"):
+		path := strings.TrimPrefix(text, "read-file:")
+		a.mu.Lock()
+		if s := a.sessions[sid]; s != nil {
+			path = strings.Replace(path, "WS", s.cwd, 1)
+		}
+		a.mu.Unlock()
+		result := a.request("session/request_permission", map[string]interface{}{
+			"sessionId": sid,
+			"toolCall":  map[string]interface{}{"toolCallId": "t5", "title": "Read " + path, "kind": "read", "locations": []map[string]string{{"path": path}}},
+			"options": []map[string]string{
+				{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+				{"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+			},
+		})
+		var res struct {
+			Outcome struct {
+				OptionID string `json:"optionId"`
+			} `json:"outcome"`
+		}
+		_ = json.Unmarshal(result, &res)
+		a.chunk(sid, "agent_message_chunk", "read: "+res.Outcome.OptionID)
+		done("end_turn")
 
 	case strings.Contains(text, "needs-login"):
 		a.fail(id, -32000, "Authentication required")

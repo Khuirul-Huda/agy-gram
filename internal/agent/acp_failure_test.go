@@ -300,3 +300,29 @@ func TestACPAgentNeedsLoginSaysSo(t *testing.T) {
 		t.Fatalf("want a login hint, got %v", err)
 	}
 }
+
+func TestPrintRunnersKeepTheBotTokenOut(t *testing.T) {
+	t.Setenv("TELEGRAM_BOT_TOKEN", "tg-secret")
+	t.Setenv("DEEPSEEK_API_KEY", "ds-secret")
+	for name, env := range map[string][]string{"agy -p": childEnv(true), "copilot -p": filterProxyEnv()} {
+		joined := strings.Join(env, "\n")
+		if strings.Contains(joined, "tg-secret") || strings.Contains(joined, "ds-secret") {
+			t.Errorf("%s inherits the bot's secrets", name)
+		}
+	}
+}
+
+func TestACPBridgeAsksForFilesOutsideTheWorkspace(t *testing.T) {
+	r, _ := newFakeACPRunner(t, WithBridgeApproval("auto"))
+	var asked []domain.PermissionRequest
+	ask := func(_ context.Context, req domain.PermissionRequest) string { asked = append(asked, req); return "" }
+
+	out, err := r.Execute(context.Background(), domain.PromptOptions{Prompt: "read-file:WS/main.go", Mode: "auto", OnPermission: ask})
+	if err != nil || !strings.Contains(out, "read: allow") || len(asked) != 0 {
+		t.Fatalf("a file inside the workspace is the bridge's to allow: out=%q err=%v asked=%d", out, err, len(asked))
+	}
+	out, err = r.Execute(context.Background(), domain.PromptOptions{Prompt: "read-file:/home/someone/.ssh/id_ed25519", Mode: "auto", OnPermission: ask})
+	if err != nil || len(asked) != 1 || !asked[0].Risky || !strings.Contains(out, "read: reject") {
+		t.Fatalf("a file outside the workspace must go to the user: out=%q err=%v asked=%+v", out, err, asked)
+	}
+}

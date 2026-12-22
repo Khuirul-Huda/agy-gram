@@ -144,7 +144,7 @@ func TestBridgeEndToEnd(t *testing.T) {
 	if !ok {
 		t.Fatalf("no permission prompt in topic 9; calls: %+v\nmock: %v", tg.Calls(), mock.Requests())
 	}
-	if !strings.Contains(prompt.Str("text"), "rm -rf ./build") || !strings.Contains(prompt.Str("text"), "Risky") && !strings.Contains(prompt.Str("text"), "berisiko") {
+	if !strings.Contains(prompt.Str("text"), "rm -rf ./build") || !strings.Contains(strings.ToLower(prompt.Str("text")), "risky") && !strings.Contains(strings.ToLower(prompt.Str("text")), "berisiko") {
 		t.Errorf("prompt should show the command and flag it: %q", prompt.Str("text"))
 	}
 	var deny string
