@@ -94,6 +94,9 @@ func Start(ctx context.Context, opts Options) (*Conn, error) {
 	}
 	tail := &tailBuffer{max: 8 * 1024}
 	cmd.Stderr = tail
+	// Tools the agent starts can inherit stderr and outlive it; without a delay
+	// Wait would block on that pipe and the connection would never report exit.
+	cmd.WaitDelay = 3 * time.Second
 
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s: %w", opts.Command, err)
@@ -135,6 +138,10 @@ func Start(ctx context.Context, opts Options) (*Conn, error) {
 	if err := c.Call(initCtx, "initialize", params, &c.Init); err != nil {
 		_ = c.Close()
 		return nil, fmt.Errorf("initialize %s: %w%s", opts.Command, err, c.stderrHint())
+	}
+	if c.Init.ProtocolVersion != ProtocolVersion {
+		_ = c.Close()
+		return nil, fmt.Errorf("initialize %s: agent speaks ACP version %d, this bridge speaks %d", opts.Command, c.Init.ProtocolVersion, ProtocolVersion)
 	}
 	return c, nil
 }
