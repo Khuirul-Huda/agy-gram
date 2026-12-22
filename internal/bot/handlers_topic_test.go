@@ -2,6 +2,7 @@ package bot
 
 import (
 	"testing"
+	"time"
 
 	tele "gopkg.in/telebot.v3"
 )
@@ -52,5 +53,26 @@ func TestReplyChainSharesTheChatSession(t *testing.T) {
 	}
 	if topicKey(reply) != "" {
 		t.Error("a reply chain must use the chat's runner")
+	}
+}
+
+func TestChoiceButtonsAreUniqueAndExpire(t *testing.T) {
+	h, _ := newAgentHandler()
+	seen := map[string]bool{}
+	for i := 0; i < 200; i++ {
+		menu := h.buildChoiceMenu([]string{"Yes", "No"})
+		for _, row := range menu.InlineKeyboard {
+			for _, b := range row {
+				if seen[b.Data] {
+					t.Fatalf("two menus share a button id %q: pressing an old one would run the new choice", b.Data)
+				}
+				seen[b.Data] = true
+			}
+		}
+	}
+	h.choiceCache.Store("old", choiceEntry{text: "x", at: time.Now().Add(-2 * choiceTTL)})
+	h.buildChoiceMenu([]string{"A"})
+	if _, ok := h.choiceCache.Load("old"); ok {
+		t.Error("old choices should be forgotten")
 	}
 }

@@ -82,8 +82,7 @@ func Start(ctx context.Context, opts Options) (*Conn, error) {
 	if opts.Env != nil {
 		cmd.Env = opts.Env
 	}
-	// Own process group, so Close can stop the agent and everything it started.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = procAttr()
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

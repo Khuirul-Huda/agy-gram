@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Khuirul-Huda/agy-gram/internal/agent"
@@ -174,6 +175,7 @@ type Handler struct {
 	monitor     domain.MetricsCollector
 	store       *storage.BoltStore
 	choiceCache sync.Map
+	choiceSeq   atomic.Uint64
 	permissions sync.Map // pending permission prompts, by short key
 	settings    Settings
 }
@@ -978,7 +980,7 @@ func (h *Handler) HandleUserChoiceCallback(c tele.Context) error {
 		if !ok {
 			return c.Send("⚠️ Pilihan telah kadaluarsa atau tidak valid.")
 		}
-		choiceText := val.(string)
+		choiceText := val.(choiceEntry).text
 		lang := s.GetLanguage()
 
 		// Visually update the message: show chosen option and remove buttons
@@ -1019,16 +1021,37 @@ func (h *Handler) setThinking(c tele.Context, on bool) {
 	}
 }
 
+// choiceEntry is the text behind a choice button, kept for a day.
+type choiceEntry struct {
+	text string
+	at   time.Time
+}
+
+const choiceTTL = 24 * time.Hour
+
+// forgetOldChoices drops choice buttons older than choiceTTL, so the cache does
+// not grow with every answer that had buttons.
+func (h *Handler) forgetOldChoices() {
+	h.choiceCache.Range(func(k, v interface{}) bool {
+		if e, ok := v.(choiceEntry); !ok || time.Since(e.at) > choiceTTL {
+			h.choiceCache.Delete(k)
+		}
+		return true
+	})
+}
+
 func (h *Handler) buildChoiceMenu(buttons []string) *tele.ReplyMarkup {
 	if len(buttons) == 0 {
 		return nil
 	}
+	h.forgetOldChoices()
 	menu := &tele.ReplyMarkup{}
 	var rows []tele.Row
 	var rowBtns []tele.Btn
+	batch := h.choiceSeq.Add(1)
 	for idx, btnText := range buttons {
-		choiceID := fmt.Sprintf("ch_%d_%d", time.Now().UnixNano()%10000000, idx)
-		h.choiceCache.Store(choiceID, btnText)
+		choiceID := fmt.Sprintf("ch_%d_%d", batch, idx)
+		h.choiceCache.Store(choiceID, choiceEntry{text: btnText, at: time.Now()})
 		btn := menu.Data(btnText, "user_choice", choiceID)
 		rowBtns = append(rowBtns, btn)
 		if len(rowBtns) == 2 {
