@@ -112,12 +112,12 @@ func previewHash(preview string) string {
 func (h *Handler) HandleGitUndoConfirmCallback(c tele.Context) error {
 	ws := h.workspaceFor(h.getSession(c))
 	if h.runnerFor(c).IsRunning() {
-		return c.Respond(&tele.CallbackResponse{Text: "Stop the running turn first (/stop).", ShowAlert: true})
+		return c.Respond(&tele.CallbackResponse{Text: msgStopFirst(h.langOf(c)), ShowAlert: true})
 	}
 	preview, _ := undoPreview(ws)
 	if cb := c.Callback(); cb == nil || cb.Data != previewHash(preview) {
 		// What would be discarded is not what was shown: show it again.
-		_ = c.Respond(&tele.CallbackResponse{Text: "The changes are different now. Check them again."})
+		_ = c.Respond(&tele.CallbackResponse{Text: msgUndoChanged(h.langOf(c))})
 		return h.HandleUndo(c)
 	}
 	_ = c.Respond(&tele.CallbackResponse{Text: "Membatalkan perubahan..."})

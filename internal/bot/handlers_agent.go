@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"strings"
@@ -90,7 +91,7 @@ func (h *Handler) switchAgent(c tele.Context, name string) error {
 	for _, a := range h.agents(c) {
 		if a.Name == name {
 			if h.runnerFor(c).IsRunning() {
-				return fmt.Errorf("stop the running turn first (/stop)")
+				return errors.New(msgStopFirst(h.langOf(c)))
 			}
 			h.getSession(c).SetAgent(name)
 			return nil

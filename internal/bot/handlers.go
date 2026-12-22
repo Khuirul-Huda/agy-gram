@@ -59,7 +59,7 @@ func CheckAndNotifyRestart(b *tele.Bot, session domain.SessionManager, cfg *conf
 	user := &tele.User{ID: targetUserID}
 
 	if hasMarker {
-		msg := "🚀 <b>AGY-Gram berhasil direstart dan sudah kembali online!</b>\nSilakan lanjutkan instruksi Anda."
+		msg := "🚀 <b>Agent-Gram berhasil direstart dan sudah kembali online!</b>\nSilakan lanjutkan instruksi Anda."
 		if session != nil {
 			if convID := session.GetConversationID(); convID != "" {
 				msg += fmt.Sprintf("\n\n📌 <b>Sesi Aktif:</b> <code>%s</code> (tersambung kembali)", convID)
@@ -318,7 +318,7 @@ func (h *Handler) HandleRestart(c tele.Context) error {
 		h.session.SetLastUserID(sender.ID)
 	}
 
-	_ = c.Send("♻️ <b>Memulai restart AGY-Gram...</b>\nBot akan offline beberapa detik dan segera memberi tahu Anda setelah kembali aktif.", tele.ModeHTML)
+	_ = c.Send("♻️ <b>Memulai restart Agent-Gram...</b>\nBot akan offline beberapa detik dan segera memberi tahu Anda setelah kembali aktif.", tele.ModeHTML)
 
 	// Execute detached restart command after 1.5 second delay
 	go func() {
@@ -677,9 +677,18 @@ func (h *Handler) buildModeMenuFor(session domain.SessionManager) (string, *tele
 • <b>Mode Aktif:</b> <code>%s</code>
 
 Pilih mode di bawah:
-• <b>auto</b>: Agent mengeksekusi aksi otomatis secara independen.
+• <b>auto</b>: Agent bekerja sendiri. Perintah aman langsung jalan; perintah berisiko dan file di luar workspace minta izin lewat tombol.
 • <b>plan</b>: Agent hanya menyusun rencana tindakan tanpa eksekusi.
-• <b>accept-edits</b>: Agent menjalankan proses review & eksekusi edit.`, html.EscapeString(currentMode))
+• <b>accept-edits</b>: Agent boleh mengedit file, tapi minta izin sebelum menjalankan perintah.`, html.EscapeString(currentMode))
+	if session.GetLanguage() == "en" {
+		text = fmt.Sprintf(`🔄 <b>Choose the agent's mode</b>
+
+• <b>Active mode:</b> <code>%s</code>
+
+• <b>auto</b>: the agent works on its own. Safe commands run; risky commands and files outside the workspace ask you with buttons.
+• <b>plan</b>: the agent only writes a plan, it changes nothing.
+• <b>accept-edits</b>: the agent may edit files but asks before running commands.`, html.EscapeString(currentMode))
+	}
 
 	menu := &tele.ReplyMarkup{}
 	modes := []struct {

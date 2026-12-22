@@ -5,6 +5,8 @@ import (
 	"html"
 	"strings"
 	"time"
+
+	tele "gopkg.in/telebot.v3"
 )
 
 // Language helper functions returning localized strings based on "id" or "en".
@@ -214,4 +216,33 @@ func msgAgentSwitched(lang, title string) string {
 		return "✅ This topic now talks to <b>" + html.EscapeString(title) + "</b>. A new conversation starts with your next message."
 	}
 	return "✅ Topik ini sekarang memakai <b>" + html.EscapeString(title) + "</b>. Percakapan baru dimulai dari pesan berikutnya."
+}
+
+func msgStopFirst(lang string) string {
+	if lang == "en" {
+		return "⏳ Stop the running turn first (/stop)."
+	}
+	return "⏳ Hentikan dulu proses yang sedang berjalan (/stop)."
+}
+
+func msgUndoChanged(lang string) string {
+	if lang == "en" {
+		return "The changes are different now. Check them again."
+	}
+	return "Perubahannya sudah berbeda. Cek lagi daftarnya."
+}
+
+func msgRequestExpired(lang string) string {
+	if lang == "en" {
+		return "This request has expired."
+	}
+	return "Permintaan ini sudah kedaluwarsa."
+}
+
+// langOf is the interface language for c ("" before any session exists).
+func (h *Handler) langOf(c tele.Context) string {
+	if s := h.getSession(c); s != nil {
+		return s.GetLanguage()
+	}
+	return ""
 }

@@ -80,13 +80,13 @@ func (b *Bot) registerBotCommands() {
 		{Text: "mode", Description: "Atur mode (auto, plan, accept-edits)"},
 		{Text: "thinking", Description: "Toggle verbose thinking stream"},
 		{Text: "sessions", Description: "Pilih / beralih riwayat sesi percakapan"},
-		{Text: "workspace", Description: "Ganti target direktori kerja AGY"},
+		{Text: "workspace", Description: "Ganti direktori kerja topik ini"},
 		{Text: "diff", Description: "Lihat uncommitted git diff di workspace"},
 		{Text: "commit", Description: "Commit perubahan git (push lewat tombol terpisah)"},
 		{Text: "undo", Description: "Batalkan perubahan uncommitted git"},
 		{Text: "status", Description: "Cek hardware & status server"},
 		{Text: "usage", Description: "Cek kuota token & limit model AI"},
-		{Text: "restart", Description: "Restart aman service AGY-Gram"},
+		{Text: "restart", Description: "Restart aman service Agent-Gram"},
 		{Text: "stop", Description: "Hentikan proses yang sedang berjalan"},
 	}
 

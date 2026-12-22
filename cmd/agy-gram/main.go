@@ -34,7 +34,7 @@ type botDependencies struct {
 func main() {
 	setupLogger()
 
-	slog.Info("Initializing AGY-Gram bridge service...")
+	slog.Info("Initializing Agent-Gram bridge service...")
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -96,7 +96,7 @@ func main() {
 	// Handle graceful shutdown in background
 	go handleGracefulShutdown(ctx, runner, telegramBot)
 
-	slog.Info("AGY-Gram is ready and listening for Telegram updates",
+	slog.Info("Agent-Gram is ready and listening for Telegram updates",
 		"working_dir", cfg.AgyWorkingDir,
 		"allowed_users_count", len(cfg.AllowedUserIDs),
 		"timeout", cfg.AgyTimeout.String(),
@@ -105,7 +105,7 @@ func main() {
 	// Start bot polling loop (blocks until stopped)
 	telegramBot.Start()
 
-	slog.Info("AGY-Gram service exited cleanly.")
+	slog.Info("Agent-Gram service exited cleanly.")
 }
 
 func initBotWithRetry(ctx context.Context, deps botDependencies) (*bot.Bot, error) {

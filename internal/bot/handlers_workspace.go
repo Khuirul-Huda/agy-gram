@@ -35,7 +35,7 @@ func (h *Handler) HandleSessionSwitchCallback(c tele.Context) error {
 
 	convID := cb.Data
 	if h.runnerFor(c).IsRunning() {
-		return c.Send("⏳ Stop the running turn first (/stop).")
+		return c.Send(msgStopFirst(h.langOf(c)))
 	}
 	if err := h.getSession(c).SwitchSession(convID); err != nil {
 		return c.Send(fmt.Sprintf("❌ Gagal beralih ke sesi <code>%s</code>: %v", convID, err), tele.ModeHTML)
